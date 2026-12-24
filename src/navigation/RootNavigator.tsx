@@ -4,20 +4,26 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  Text,
   View,
 } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  NavigationContainerRef,
+} from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {
   createBottomTabNavigator,
   BottomTabNavigationOptions,
   BottomTabBarButtonProps,
 } from '@react-navigation/bottom-tabs';
+import { appStackHeader } from '../components/AppHeader';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { SvgProps } from 'react-native-svg';
 
 import { useAppContext } from '../context/AppContext';
+import { useFeatures } from '../context/FeaturesContext';
 import { colors, typography, fonts } from '../styles/theme';
 import { SIZE } from '../themes/sizes';
 
@@ -50,6 +56,15 @@ import QueueScreen from '../screens/main/QueueScreen';
 import DoctorsScreen from '../screens/main/DoctorsScreen';
 import PatientsScreen from '../screens/main/PatientsScreen';
 import SettingsScreen from '../screens/main/SettingsScreen';
+import AnalyticsScreen from '../screens/main/AnalyticsScreen';
+import NotificationsScreen from '../screens/main/NotificationsScreen';
+import LeavesScreen from '../screens/main/LeavesScreen';
+import DoctorProfileScreen from '../screens/main/DoctorProfileScreen';
+import PatientHistoryScreen from '../screens/main/PatientHistoryScreen';
+import SettingsSectionScreen, {
+  SECTION_TITLES,
+} from '../screens/main/SettingsSectionScreen';
+import CreateClinicScreen from '../screens/auth/CreateClinicScreen';
 
 const AuthStack = createNativeStackNavigator<AuthStackParamList>();
 const RootStack = createNativeStackNavigator<RootStackParamList>();
@@ -59,7 +74,7 @@ const ManagerStack = createNativeStackNavigator<ManagerStackParamList>();
 const DoctorStack = createNativeStackNavigator<DoctorStackParamList>();
 
 // ─── Tab Icon Component & Options ─────────────────────────────────────────────
-const ICON_SIZE = SIZE(24);
+const ICON_SIZE = SIZE(21);
 
 interface TabIconProps {
   Icon: React.FC<SvgProps>;
@@ -67,9 +82,9 @@ interface TabIconProps {
   color: string;
 }
 
-function TabIcon({ Icon, color }: TabIconProps) {
+function TabIcon({ Icon, color, focused }: TabIconProps) {
   return (
-    <View style={styles.tabIconWrapper}>
+    <View style={[styles.tabIconWrapper, focused && styles.tabIconActive]}>
       <Icon width={ICON_SIZE} height={ICON_SIZE} stroke={color} color={color} />
     </View>
   );
@@ -82,11 +97,8 @@ function TabBarButton(props: BottomTabBarButtonProps) {
   return (
     <Pressable
       {...props}
-      style={[
-        props.style,
-        styles.tabBarButton,
-        focused && styles.tabBarButtonActive,
-      ]}
+      style={[props.style, styles.tabBarButton]}
+      accessibilityState={{ ...props.accessibilityState, selected: focused }}
     />
   );
 }
@@ -95,9 +107,9 @@ function useTabScreenOptions(): BottomTabNavigationOptions {
   const insets = useSafeAreaInsets();
   const bottomPadding = Math.max(
     insets.bottom,
-    Platform.OS === 'ios' ? SIZE(28) : SIZE(16),
+    Platform.OS === 'ios' ? SIZE(14) : SIZE(8),
   );
-  const tabHeight = SIZE(62) + bottomPadding;
+  const tabHeight = SIZE(58) + bottomPadding;
 
   return {
     tabBarActiveTintColor: '#2879E4',
@@ -109,19 +121,29 @@ function useTabScreenOptions(): BottomTabNavigationOptions {
       height: tabHeight,
       paddingTop: 0,
       paddingBottom: bottomPadding,
-      paddingHorizontal: SIZE(12),
-      shadowColor: '#000',
+      paddingHorizontal: SIZE(4),
+      shadowColor: '#101828',
       shadowOffset: { width: 0, height: -2 },
-      shadowOpacity: 0.04,
-      shadowRadius: 4,
-      elevation: 8,
+      shadowOpacity: 0.05,
+      shadowRadius: 8,
+      elevation: 6,
     },
     tabBarAllowFontScaling: false,
-    tabBarLabelStyle: {
-      fontSize: SIZE(12),
-      fontFamily: fonts.medium,
-      marginTop: SIZE(2),
-    },
+    // Long names (Appointments) shrink a little instead of being cut off
+    tabBarLabel: ({ children, color, focused }) => (
+      <Text
+        allowFontScaling={false}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}
+        style={[
+          styles.tabLabel,
+          { color, fontFamily: focused ? fonts.semiBold : fonts.medium },
+        ]}
+      >
+        {children}
+      </Text>
+    ),
     tabBarItemStyle: {
       paddingVertical: SIZE(2),
     },
@@ -130,67 +152,92 @@ function useTabScreenOptions(): BottomTabNavigationOptions {
   };
 }
 
+const stackHeaderOptions = (title: string) => ({
+  headerShown: true,
+  title,
+  header: appStackHeader,
+});
+
 // ─── Manager Tabs ─────────────────────────────────────────────────────────────
+// Tabs for switched-off features are hidden. If every one is off, the
+// dashboard stays so the navigator always has a screen.
 function ManagerTabs() {
   const tabScreenOptions = useTabScreenOptions();
+  const { isOn } = useFeatures();
+  const showAppointments = isOn('appointments');
+  const showQueue = isOn('queue');
+  const showDoctors = isOn('doctors');
+  const showDashboard =
+    isOn('dashboard') || (!showAppointments && !showQueue && !showDoctors);
   return (
     <MainTab.Navigator screenOptions={tabScreenOptions}>
-      <MainTab.Screen
-        name="Dashboard"
-        component={DashboardScreen}
-        options={{
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon
-              Icon={focused ? DashboardSelectedIcon : DashboardIcon}
-              focused={focused}
-              color={color}
-            />
-          ),
-        }}
-      />
-      <MainTab.Screen
-        name="Appointments"
-        component={AppointmentsScreen}
-        options={{
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon
-              Icon={focused ? AppointmentSelected : AppointmentIcon}
-              focused={focused}
-              color={color}
-            />
-          ),
-        }}
-      />
-      <MainTab.Screen
-        name="Queue"
-        component={QueueScreen}
-        options={{
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon Icon={QueueIcon} focused={focused} color={color} />
-          ),
-        }}
-      />
-      <MainTab.Screen
-        name="Doctors"
-        component={DoctorsScreen}
-        options={{
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon
-              Icon={focused ? DoctorsSelected : DoctorsIcon}
-              focused={focused}
-              color={color}
-            />
-          ),
-        }}
-      />
-      <MainTab.Screen
-        name="Patients"
-        component={PatientsScreen}
-        options={{
-          tabBarButton: () => null,
-          tabBarItemStyle: { display: 'none' },
-        }}
-      />
+      {showDashboard && (
+        <MainTab.Screen
+          name="Dashboard"
+          component={DashboardScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon
+                Icon={focused ? DashboardSelectedIcon : DashboardIcon}
+                focused={focused}
+                color={color}
+              />
+            ),
+          }}
+        />
+      )}
+      {showAppointments && (
+        <MainTab.Screen
+          name="Appointments"
+          component={AppointmentsScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon
+                Icon={focused ? AppointmentSelected : AppointmentIcon}
+                focused={focused}
+                color={color}
+              />
+            ),
+          }}
+        />
+      )}
+      {showQueue && (
+        <MainTab.Screen
+          name="Queue"
+          component={QueueScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon Icon={QueueIcon} focused={focused} color={color} />
+            ),
+          }}
+        />
+      )}
+      {showDoctors && (
+        <MainTab.Screen
+          name="Doctors"
+          component={DoctorsScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon
+                Icon={focused ? DoctorsSelected : DoctorsIcon}
+                focused={focused}
+                color={color}
+              />
+            ),
+          }}
+        />
+      )}
+      {isOn('patients') && (
+        <MainTab.Screen
+          name="Patients"
+          component={PatientsScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon Icon={PatientsIcon} focused={focused} color={color} />
+            ),
+          }}
+        />
+      )}
     </MainTab.Navigator>
   );
 }
@@ -198,40 +245,62 @@ function ManagerTabs() {
 // ─── Doctor Tabs ──────────────────────────────────────────────────────────────
 function DoctorTabs() {
   const tabScreenOptions = useTabScreenOptions();
+  const { isOn } = useFeatures();
+  const showQueue = isOn('queue');
+  const showAppointments = isOn('appointments');
+  const showDashboard = isOn('dashboard') || (!showQueue && !showAppointments);
   return (
     <DoctorTab.Navigator screenOptions={tabScreenOptions}>
-      <DoctorTab.Screen
-        name="DoctorDashboard"
-        component={DashboardScreen}
-        options={{
-          title: 'Dashboard',
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon
-              Icon={focused ? DashboardSelectedIcon : DashboardIcon}
-              focused={focused}
-              color={color}
-            />
-          ),
-        }}
-      />
-      <DoctorTab.Screen
-        name="Queue"
-        component={QueueScreen}
-        options={{
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon Icon={QueueIcon} focused={focused} color={color} />
-          ),
-        }}
-      />
-      <DoctorTab.Screen
-        name="Appointments"
-        component={AppointmentsScreen}
-        options={{
-          tabBarIcon: ({ focused, color }) => (
-            <TabIcon Icon={AppointmentIcon} focused={focused} color={color} />
-          ),
-        }}
-      />
+      {showDashboard && (
+        <DoctorTab.Screen
+          name="DoctorDashboard"
+          component={DashboardScreen}
+          options={{
+            title: 'Dashboard',
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon
+                Icon={focused ? DashboardSelectedIcon : DashboardIcon}
+                focused={focused}
+                color={color}
+              />
+            ),
+          }}
+        />
+      )}
+      {showQueue && (
+        <DoctorTab.Screen
+          name="Queue"
+          component={QueueScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon Icon={QueueIcon} focused={focused} color={color} />
+            ),
+          }}
+        />
+      )}
+      {showAppointments && (
+        <DoctorTab.Screen
+          name="Appointments"
+          component={AppointmentsScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon Icon={AppointmentIcon} focused={focused} color={color} />
+            ),
+          }}
+        />
+      )}
+      {/* Patients for every role, like the web menu */}
+      {isOn('patients') && (
+        <DoctorTab.Screen
+          name="Patients"
+          component={PatientsScreen}
+          options={{
+            tabBarIcon: ({ focused, color }) => (
+              <TabIcon Icon={PatientsIcon} focused={focused} color={color} />
+            ),
+          }}
+        />
+      )}
     </DoctorTab.Navigator>
   );
 }
@@ -251,16 +320,42 @@ function ManagerNavigator({
       />
       <ManagerStack.Screen
         name="Settings"
-        options={{
-          headerShown: true,
-          title: 'Settings',
-          headerStyle: { backgroundColor: colors.white },
-          headerTintColor: colors.textPrimary,
-          headerShadowVisible: false,
-        }}
+        options={stackHeaderOptions('Settings')}
       >
         {() => <SettingsScreen onSwitchProfile={onSwitchProfile} />}
       </ManagerStack.Screen>
+      <ManagerStack.Screen
+        name="Notifications"
+        component={NotificationsScreen}
+        options={stackHeaderOptions('Notifications')}
+      />
+      <ManagerStack.Screen
+        name="SettingsSection"
+        component={SettingsSectionScreen}
+        options={({ route }) =>
+          stackHeaderOptions(SECTION_TITLES[route.params.section])
+        }
+      />
+      <ManagerStack.Screen
+        name="Leaves"
+        component={LeavesScreen}
+        options={stackHeaderOptions('Leave')}
+      />
+      <ManagerStack.Screen
+        name="DoctorProfile"
+        component={DoctorProfileScreen}
+        options={stackHeaderOptions('Doctor')}
+      />
+      <ManagerStack.Screen
+        name="PatientHistory"
+        component={PatientHistoryScreen}
+        options={stackHeaderOptions('Visit history')}
+      />
+      <ManagerStack.Screen
+        name="Analytics"
+        component={AnalyticsScreen}
+        options={stackHeaderOptions('Analytics')}
+      />
     </ManagerStack.Navigator>
   );
 }
@@ -276,16 +371,42 @@ function DoctorNavigator({ onSwitchProfile }: { onSwitchProfile: () => void }) {
       />
       <DoctorStack.Screen
         name="Settings"
-        options={{
-          headerShown: true,
-          title: 'Settings',
-          headerStyle: { backgroundColor: colors.white },
-          headerTintColor: colors.textPrimary,
-          headerShadowVisible: false,
-        }}
+        options={stackHeaderOptions('Settings')}
       >
         {() => <SettingsScreen onSwitchProfile={onSwitchProfile} />}
       </DoctorStack.Screen>
+      <DoctorStack.Screen
+        name="Notifications"
+        component={NotificationsScreen}
+        options={stackHeaderOptions('Notifications')}
+      />
+      <DoctorStack.Screen
+        name="SettingsSection"
+        component={SettingsSectionScreen}
+        options={({ route }) =>
+          stackHeaderOptions(SECTION_TITLES[route.params.section])
+        }
+      />
+      <DoctorStack.Screen
+        name="Leaves"
+        component={LeavesScreen}
+        options={stackHeaderOptions('Leave')}
+      />
+      <DoctorStack.Screen
+        name="DoctorProfile"
+        component={DoctorProfileScreen}
+        options={stackHeaderOptions('Doctor')}
+      />
+      <DoctorStack.Screen
+        name="PatientHistory"
+        component={PatientHistoryScreen}
+        options={stackHeaderOptions('Visit history')}
+      />
+      <DoctorStack.Screen
+        name="Analytics"
+        component={AnalyticsScreen}
+        options={stackHeaderOptions('Analytics')}
+      />
     </DoctorStack.Navigator>
   );
 }
@@ -304,7 +425,7 @@ function AuthNavigator({
       <AuthStack.Screen
         name="SetPassword"
         component={SetPasswordScreen}
-        options={{ headerShown: true, title: 'Set Password' }}
+        options={stackHeaderOptions('Set Password')}
       />
     </AuthStack.Navigator>
   );
@@ -313,7 +434,11 @@ function AuthNavigator({
 // ─── Root Navigator ────────────────────────────────────────────────────────────
 type AppScreen = 'auth' | 'select-profile' | 'create-clinic' | 'main';
 
-export default function RootNavigator() {
+export default function RootNavigator({
+  navigationRef,
+}: {
+  navigationRef?: React.RefObject<NavigationContainerRef<RootStackParamList> | null>;
+}) {
   const { isInitialized, accessToken, activeContext, logout } = useAppContext();
   const [screen, setScreen] = useState<AppScreen | null>(null);
 
@@ -371,22 +496,29 @@ export default function RootNavigator() {
   const isDoctor = activeContext?.role === 'doctor';
 
   return (
-    <NavigationContainer>
+    <NavigationContainer ref={navigationRef}>
       {screen === 'auth' && <AuthNavigator onLogin={handleLogin} />}
       {screen === 'select-profile' && (
         <SelectProfileScreen
           onSelect={handleProfileSelected}
-          onBack={async () => {
+          // From Settings → Switch Profile there's a profile to go back to;
+          // right after login there isn't, so the way out is logging out.
+          canGoBack={!!activeContext}
+          onBack={() => setScreen('main')}
+          onLogout={async () => {
             await logout();
             setScreen('auth');
           }}
         />
       )}
       {screen === 'create-clinic' && (
-        // Placeholder — CreateClinic screen will be built next
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
+        <CreateClinicScreen
+          onCreated={() => setScreen('main')}
+          onLogout={async () => {
+            await logout();
+            setScreen('auth');
+          }}
+        />
       )}
       {screen === 'main' &&
         (isDoctor ? (
@@ -404,23 +536,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Selected tab: soft blue pill behind the icon
   tabIconWrapper: {
-    width: SIZE(24),
-    height: SIZE(24),
+    width: SIZE(46),
+    height: SIZE(28),
+    borderRadius: SIZE(14),
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  tabIconActive: {
+    backgroundColor: '#EAF3FF',
   },
   tabBarButton: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 0,
-    borderTopWidth: 2.5,
-    borderTopColor: 'transparent',
-    marginTop: -1,
-    paddingTop: SIZE(8),
+    paddingTop: SIZE(6),
   },
-  tabBarButtonActive: {
-    borderTopColor: '#2879E4',
+  tabLabel: {
+    fontSize: SIZE(11),
+    marginTop: SIZE(3),
+    paddingHorizontal: SIZE(2),
   },
 });

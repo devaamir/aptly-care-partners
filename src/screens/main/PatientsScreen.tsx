@@ -8,20 +8,25 @@ import {
   ActivityIndicator,
   RefreshControl,
   TextInput,
-  Modal,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   Image,
 } from 'react-native';
-import { getPatients, createPatient, searchPatients } from '../../services/api';
+import { useNavigation } from '@react-navigation/native';
+import type { NavigationProp } from '@react-navigation/native';
+import type { SharedStackParamList } from '../../navigation/types';
+import { useFeatures } from '../../context/FeaturesContext';
+import BookingSheet from '../../components/booking/BookingSheet';
+import PatientActionsSheet from '../../components/PatientActionsSheet';
+import { capitalize, formatAge } from '../../utils/format';
+import { getPatients, searchPatients } from '../../services/api';
 import type { Patient } from '../../services/types';
 import { colors, typography, spacing, radius, fonts } from '../../styles/theme';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import Button from '../../components/Button';
-import InputField from '../../components/InputField';
+import { SIZE } from '../../themes/sizes';
+import Svg, { Path } from 'react-native-svg';
 
-const GENDERS = ['Male', 'Female', 'Other'];
+const userProfileImg = require('../../assets/images/user-profile.png');
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBarFill } from '../../components/ui';
+import { AppHeader } from '../../components/AppHeader';
 
 const PatientsScreen: React.FC = () => {
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -29,26 +34,16 @@ const PatientsScreen: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [searching, setSearching] = useState(false);
-  const [showModal, setShowModal] = useState(false);
+  const navigation = useNavigation<NavigationProp<SharedStackParamList>>();
+  const { isOn } = useFeatures();
+  const [booking, setBooking] = useState<{
+    patient: Patient;
+    followUp: boolean;
+  } | null>(null);
 
-  // New patient form
-  const [form, setForm] = useState({
-    name: '',
-    phoneNumber: '',
-    gender: 'Male',
-    age: '',
-  });
-  const [formError, setFormError] = useState('');
-  const [creating, setCreating] = useState(false);
-
-  const getDobFromAge = (ageStr: string) => {
-    const ageNum = parseInt(ageStr, 10);
-    if (isNaN(ageNum) || ageNum <= 0 || ageNum > 130) {
-      return '2000-01-01';
-    }
-    const year = new Date().getFullYear() - ageNum;
-    return `${year}-01-01`;
-  };
+  // Tapped patient: shows the actions sheet
+  const [selected, setSelected] = useState<Patient | null>(null);
+  const openPatient = (p: Patient) => setSelected(p);
 
   const fetchPatients = async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -91,72 +86,56 @@ const PatientsScreen: React.FC = () => {
     }
   };
 
-  const handleCreate = async () => {
-    if (!form.name.trim()) {
-      setFormError('Name is required.');
-      return;
-    }
-    if (!form.phoneNumber.trim()) {
-      setFormError('Phone number is required.');
-      return;
-    }
-    if (!form.age.trim()) {
-      setFormError('Age is required.');
-      return;
-    }
-    setFormError('');
-    setCreating(true);
-    try {
-      const res = await createPatient({
-        name: form.name.trim(),
-        phoneNumber: form.phoneNumber.trim(),
-        gender: form.gender,
-        dateOfBirth: getDobFromAge(form.age.trim()),
-      });
-      if (res.success) {
-        setPatients(prev => [res.data, ...prev]);
-        setShowModal(false);
-        setForm({ name: '', phoneNumber: '', gender: 'Male', age: '' });
-      }
-    } catch (err: any) {
-      setFormError(err?.response?.data?.message || 'Failed to create patient.');
-    } finally {
-      setCreating(false);
-    }
+  // Compact row; tapping it opens the full details (chevron shows it's tappable)
+  const renderItem = ({ item }: { item: Patient }) => {
+    const sub = [
+      item.referenceId,
+      formatAge(item.dateOfBirth),
+      capitalize(item.gender),
+    ]
+      .filter(Boolean)
+      .join(' • ');
+    return (
+      <TouchableOpacity
+        style={styles.card}
+        activeOpacity={0.7}
+        onPress={() => openPatient(item)}
+        accessibilityRole="button"
+        accessibilityHint="Opens patient details"
+      >
+        <Image source={userProfileImg} style={styles.avatar} />
+        <View style={styles.info}>
+          <Text
+            allowFontScaling={false}
+            style={styles.patientName}
+            numberOfLines={1}
+          >
+            {item.name}
+          </Text>
+          {!!sub && (
+            <Text allowFontScaling={false} style={styles.sub} numberOfLines={1}>
+              {sub}
+            </Text>
+          )}
+        </View>
+        <Svg width={SIZE(20)} height={SIZE(20)} viewBox="0 0 24 24" fill="none">
+          <Path
+            d="M9 6l6 6-6 6"
+            stroke={colors.textMuted}
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </Svg>
+      </TouchableOpacity>
+    );
   };
-
-  const getAge = (dob: string) => {
-    if (!dob) return '';
-    const diff = Date.now() - new Date(dob).getTime();
-    const years = Math.floor(diff / (365.25 * 24 * 3600 * 1000));
-    if (years > 0) return `${years} yrs`;
-    const months = Math.floor(diff / (30.44 * 24 * 3600 * 1000));
-    if (months > 0) return `${months} mo`;
-    return '';
-  };
-
-  const renderItem = ({ item }: { item: Patient }) => (
-    <View style={styles.card}>
-      <Image
-        source={require('../../assets/images/user-profile.png')}
-        style={styles.avatar}
-      />
-      <View style={styles.info}>
-        <Text allowFontScaling={false} style={styles.patientName}>
-          {item.name}
-        </Text>
-        <Text allowFontScaling={false} style={styles.meta}>
-          {item.phoneNumber} • {item.gender} • {getAge(item.dateOfBirth)}
-        </Text>
-        <Text allowFontScaling={false} style={styles.refId}>
-          {item.referenceId}
-        </Text>
-      </View>
-    </View>
-  );
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <StatusBarFill />
+      {/* Page title, like the other tabs */}
+      <AppHeader title="Patients" inset={false} border={false} />
       {/* Search + Add */}
       <View style={styles.topRow}>
         <TextInput
@@ -174,14 +153,6 @@ const PatientsScreen: React.FC = () => {
             style={styles.searchSpinner}
           />
         )}
-        <TouchableOpacity
-          style={styles.addBtn}
-          onPress={() => setShowModal(true)}
-        >
-          <Text allowFontScaling={false} style={styles.addBtnText}>
-            + Add
-          </Text>
-        </TouchableOpacity>
       </View>
 
       {loading ? (
@@ -210,95 +181,36 @@ const PatientsScreen: React.FC = () => {
         />
       )}
 
-      {/* Create Patient Modal */}
-      <Modal
-        visible={showModal}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setShowModal(false)}
-      >
-        <KeyboardAvoidingView
-          style={styles.modalFlex}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalHeader}>
-            <Text allowFontScaling={false} style={styles.modalTitle}>
-              Add New Patient
-            </Text>
-            <TouchableOpacity onPress={() => setShowModal(false)}>
-              <Text allowFontScaling={false} style={styles.closeBtn}>
-                ✕
-              </Text>
-            </TouchableOpacity>
-          </View>
-          <ScrollView
-            contentContainerStyle={styles.modalContent}
-            keyboardShouldPersistTaps="handled"
-          >
-            {formError ? (
-              <Text allowFontScaling={false} style={styles.formError}>
-                {formError}
-              </Text>
-            ) : null}
-            <InputField
-              label="Full Name"
-              value={form.name}
-              onChangeText={v => setForm(f => ({ ...f, name: v }))}
-              placeholder="Patient full name"
-              autoCapitalize="words"
-            />
-            <InputField
-              label="Phone Number"
-              value={form.phoneNumber}
-              onChangeText={v => setForm(f => ({ ...f, phoneNumber: v }))}
-              placeholder="10-digit mobile number"
-              keyboardType="phone-pad"
-            />
-            <View style={styles.genderRow}>
-              <Text allowFontScaling={false} style={styles.fieldLabel}>
-                Gender
-              </Text>
-              <View style={styles.genderOptions}>
-                {GENDERS.map(g => (
-                  <TouchableOpacity
-                    key={g}
-                    style={[
-                      styles.genderOption,
-                      form.gender === g && styles.genderOptionActive,
-                    ]}
-                    onPress={() => setForm(f => ({ ...f, gender: g }))}
-                  >
-                    <Text
-                      style={[
-                        styles.genderOptionText,
-                        form.gender === g && styles.genderOptionTextActive,
-                      ]}
-                    >
-                      {g}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-            <InputField
-              label="Age (Years)"
-              value={form.age}
-              onChangeText={v =>
-                setForm(f => ({ ...f, age: v.replace(/\D/g, '').slice(0, 3) }))
-              }
-              placeholder="e.g. 28"
-              keyboardType="numeric"
-            />
-            <Button
-              label="Add Patient"
-              onPress={handleCreate}
-              loading={creating}
-              fullWidth
-              style={styles.submitBtn}
-            />
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </Modal>
+      <PatientActionsSheet
+        patient={selected}
+        canBook={isOn('booking')}
+        canFollowUp={
+          isOn('followUps') &&
+          (selected?.visitCount == null || selected.visitCount > 0)
+        }
+        age={selected ? formatAge(selected.dateOfBirth) : ''}
+        onClose={() => setSelected(null)}
+        onBook={(p, followUp) => setBooking({ patient: p, followUp })}
+        onHistory={p =>
+          navigation.navigate('PatientHistory', {
+            patientId: p.id,
+            patientName: p.name,
+            patientPhone: p.phoneNumber,
+            patient: {
+              referenceId: p.referenceId,
+              gender: p.gender,
+              dateOfBirth: p.dateOfBirth,
+              deletedAt: p.deletedAt,
+            },
+          })
+        }
+      />
+      <BookingSheet
+        visible={!!booking}
+        initialPatient={booking?.patient}
+        startFollowUp={booking?.followUp}
+        onClose={() => setBooking(null)}
+      />
     </SafeAreaView>
   );
 };
@@ -327,100 +239,37 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   searchSpinner: { marginHorizontal: spacing.xs },
-  addBtn: {
-    backgroundColor: colors.primary,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
-  },
-  addBtnText: {
-    color: colors.white,
-    fontFamily: fonts.semiBold,
-    fontSize: typography.fontSizeSm,
-  },
   list: { padding: spacing.base, gap: spacing.sm },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: SIZE(12),
     backgroundColor: colors.white,
     borderRadius: radius.lg,
-    padding: spacing.base,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
+    paddingVertical: SIZE(12),
+    paddingHorizontal: SIZE(14),
+    borderWidth: 1,
+    borderColor: '#EAECF0',
   },
   avatar: {
-    width: 44,
-    height: 44,
+    width: SIZE(44),
+    height: SIZE(44),
     borderRadius: radius.full,
-    marginRight: spacing.md,
   },
   info: { flex: 1 },
   patientName: {
-    fontSize: typography.fontSizeBase,
+    fontSize: SIZE(15),
     fontFamily: fonts.semiBold,
     color: colors.textPrimary,
   },
-  meta: {
-    fontSize: typography.fontSizeXs,
-    color: colors.textSecondary,
-    marginTop: 2,
+  sub: {
+    fontSize: SIZE(12),
+    fontFamily: fonts.regular,
+    color: colors.textMuted,
+    marginTop: SIZE(1),
   },
-  refId: { fontSize: 11, color: colors.textMuted, marginTop: 1 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   emptyText: { fontSize: typography.fontSizeBase, color: colors.textMuted },
-  modalFlex: { flex: 1, backgroundColor: colors.white },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: spacing.base,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  modalTitle: {
-    fontSize: typography.fontSizeLg,
-    fontFamily: fonts.bold,
-    color: colors.textPrimary,
-  },
-  closeBtn: { fontSize: 20, color: colors.textSecondary, padding: spacing.xs },
-  modalContent: { padding: spacing.base },
-  formError: {
-    backgroundColor: colors.dangerLight,
-    color: colors.danger,
-    fontSize: typography.fontSizeSm,
-    padding: spacing.md,
-    borderRadius: radius.md,
-    marginBottom: spacing.base,
-  },
-  genderRow: { marginBottom: spacing.base },
-  fieldLabel: {
-    fontSize: typography.fontSizeSm,
-    fontFamily: fonts.medium,
-    color: colors.textSecondary,
-    marginBottom: spacing.xs,
-  },
-  genderOptions: { flexDirection: 'row', gap: spacing.sm },
-  genderOption: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.base,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.inputBg,
-  },
-  genderOptionActive: {
-    backgroundColor: colors.primaryLight,
-    borderColor: colors.primary,
-  },
-  genderOptionText: {
-    fontSize: typography.fontSizeSm,
-    color: colors.textSecondary,
-  },
-  genderOptionTextActive: { color: colors.primary, fontFamily: fonts.semiBold },
-  submitBtn: { marginTop: spacing.sm },
 });
 
 export default PatientsScreen;

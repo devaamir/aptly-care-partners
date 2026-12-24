@@ -1,4 +1,10 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, {
+  useEffect,
+  useState,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import {
   View,
   Text,
@@ -11,32 +17,42 @@ import {
   Image,
   ScrollView,
   Modal,
-  KeyboardAvoidingView,
-  Platform,
+  Alert,
 } from 'react-native';
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NavigationProp } from '@react-navigation/native';
 import { useAppContext } from '../../context/AppContext';
+import { useFeatures } from '../../context/FeaturesContext';
+import BookingSheet from '../../components/booking/BookingSheet';
+import TokenActionsSheet from '../../components/tokens/TokenActionsSheet';
+import type { TokenRef } from '../../components/tokens/types';
+import { DateField, Pill, StatusBarFill } from '../../components/ui';
+import { AppHeader } from '../../components/AppHeader';
+import UnconfirmedActionsSheet, {
+  bookingFromRow,
+} from '../../components/unconfirmed/UnconfirmedActionsSheet';
+import type { SharedStackParamList } from '../../navigation/types';
 import {
-  getAppointments,
-  updateAppointmentStatus,
-  getDoctors,
-  getDoctorSchedule,
-  searchPatients,
-  createPatient,
-  createAppointment,
-} from '../../services/api';
+  cancelReasonLabel,
+  drName,
+  formatAge,
+  linkId,
+  paymentBadge,
+} from '../../utils/format';
+import { getAppointments } from '../../services/api';
 import type {
   Appointment,
-  AppointmentDoctor,
-  DoctorSchedule,
-  Patient,
-  CreatedAppointment,
+  AppointmentFilters,
+  PaymentStatus,
+  UnconfirmedBooking,
 } from '../../services/types';
+import {
+  CALL_RESULT_LABELS,
+  parseUnconfirmedError,
+} from '../../utils/unconfirmed';
 import Badge, { tokenStatusVariant } from '../../components/Badge';
-import { colors, typography, spacing, radius, fonts } from '../../styles/theme';
+import { colors, radius, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import {
   SearchIcon,
@@ -48,18 +64,25 @@ import {
   TickIcon,
 } from '../../assets/icons';
 
-const doctorProfileImg = require('../../assets/images/doctor-profile.png');
 const userProfileImg = require('../../assets/images/user-profile.png');
 
-type DateFilterType = 'Today' | 'Tomorrow' | 'This Week' | 'Date Range' | 'All';
+// Same choices as the web's Date select (no "all dates")
+type DateFilterType =
+  | 'Today'
+  | 'Tomorrow'
+  | 'This Week'
+  | 'Date'
+  | 'Date Range';
 
-const DATE_TABS: Array<{ id: DateFilterType; label: string }> = [
-  { id: 'Today', label: 'Today' },
-  { id: 'Tomorrow', label: 'Tomorrow' },
-  { id: 'This Week', label: 'This Week' },
-  { id: 'Date Range', label: 'Date Range' },
-  { id: 'All', label: 'All' },
+type UnconfStatus = 'open' | 'confirmed' | 'cancelled' | 'expired';
+const UNCONF_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'open', label: 'Waiting' },
+  { value: 'confirmed', label: 'Confirmed' },
+  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'expired', label: "Didn't confirm" },
+  { value: 'open,confirmed,cancelled,expired', label: 'All statuses' },
 ];
+const ALL_UNCONF = 'open,confirmed,cancelled,expired';
 
 const STATUS_OPTIONS = [
   { label: 'All Statuses', value: '' },
@@ -70,11 +93,38 @@ const STATUS_OPTIONS = [
   { label: 'Skipped', value: 'skipped' },
 ];
 
-const GENDER_OPTIONS: Array<'Male' | 'Female' | 'Other'> = [
-  'Male',
-  'Female',
-  'Other',
+type PaymentFilter =
+  | PaymentStatus
+  | 'refundPending'
+  | 'openCredit'
+  | 'moved'
+  | '';
+const PAYMENT_FILTERS: Array<{ value: PaymentFilter; label: string }> = [
+  { value: '', label: 'All payments' },
+  { value: 'unpaid', label: 'Unpaid' },
+  { value: 'paid', label: 'Paid' },
+  { value: 'refunded', label: 'Refunded' },
+  { value: 'refundPending', label: 'To refund' },
+  { value: 'openCredit', label: 'Open credit' },
 ];
+
+const UNCONF_STATUS_LABEL: Record<string, string> = {
+  open: 'Not confirmed',
+  confirmed: 'Confirmed',
+  cancelled: 'Cancelled',
+  expired: 'Expired',
+};
+
+// Phone-like input loses spaces, dashes and +91 (phones are stored as digits)
+const normalizeSearch = (q: string) => {
+  const t = q.trim();
+  if (/^[+\d\s-]+$/.test(t))
+    return t
+      .replace(/^\+?91(?=\d{10}$)/, '')
+      .replace(/[\s-]/g, '')
+      .replace(/^\+/, '');
+  return t;
+};
 
 const to12h = (t?: string) => {
   if (!t) return '—';
@@ -133,6 +183,31 @@ const getWeekEndStr = () => {
   return `${year}-${month}-${day}`;
 };
 
+const PAGE_SIZE = 20;
+
+const getDateParams = (
+  filter: DateFilterType,
+  rangeStart: string,
+  rangeEnd: string,
+): { startDate?: string; endDate?: string } => {
+  switch (filter) {
+    case 'Today':
+      return { startDate: getTodayStr(), endDate: getTodayStr() };
+    case 'Tomorrow':
+      return { startDate: getTomorrowStr(), endDate: getTomorrowStr() };
+    case 'This Week':
+      return { startDate: getTodayStr(), endDate: getWeekEndStr() };
+    case 'Date':
+      return rangeStart ? { startDate: rangeStart, endDate: rangeStart } : {};
+    case 'Date Range':
+      return rangeStart && rangeEnd
+        ? { startDate: rangeStart, endDate: rangeEnd }
+        : {};
+    default:
+      return {};
+  }
+};
+
 const getPatientSubtitle = (patient?: Appointment['patient']) => {
   if (!patient) return 'Patient';
   const parts: string[] = [];
@@ -142,69 +217,97 @@ const getPatientSubtitle = (patient?: Appointment['patient']) => {
         patient.gender.slice(1).toLowerCase(),
     );
   }
-  if (patient.dateOfBirth) {
-    const dob = new Date(patient.dateOfBirth);
-    if (!isNaN(dob.getTime())) {
-      const now = new Date();
-      let age = now.getFullYear() - dob.getFullYear();
-      const m = now.getMonth() - dob.getMonth();
-      if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
-      if (age > 0 && age < 130) {
-        parts.push(`${age} yrs`);
-      } else if (age === 0) {
-        const months =
-          (now.getFullYear() - dob.getFullYear()) * 12 +
-          (now.getMonth() - dob.getMonth());
-        if (months > 0) {
-          parts.push(`${months} mo`);
-        }
-      }
-    }
-  }
+  const age = formatAge(patient.dateOfBirth);
+  if (age) parts.push(age);
   if (patient.phoneNumber) {
     parts.push(patient.phoneNumber);
   }
   return parts.length > 0 ? parts.join(' • ') : 'No additional info';
 };
 
-const getAgeFromDob = (dob?: string) => {
-  if (!dob) return '';
-  const d = new Date(dob);
-  if (isNaN(d.getTime())) return '';
-  const now = new Date();
-  let age = now.getFullYear() - d.getFullYear();
-  const m = now.getMonth() - d.getMonth();
-  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
-  if (age > 0 && age < 130) return `${age} yrs`;
-  if (age === 0) {
-    const months =
-      (now.getFullYear() - d.getFullYear()) * 12 +
-      (now.getMonth() - d.getMonth());
-    if (months > 0) return `${months} mo`;
-  }
-  return '';
-};
+const toTokenRef = (a: Appointment): TokenRef => ({
+  ...a,
+  patient: a.patient,
+  doctorId: a.doctor?.id,
+  doctorName: a.doctor?.name,
+});
 
-const getDobFromAge = (ageStr: string) => {
-  const ageNum = parseInt(ageStr, 10);
-  if (isNaN(ageNum) || ageNum < 0 || ageNum > 130) {
-    return '2000-01-01';
-  }
-  const year = new Date().getFullYear() - ageNum;
-  return `${year}-01-01`;
-};
+// Dropdown filter button (like the web's selects): light blue when not the default
+const DropPill: React.FC<{
+  label: string;
+  active: boolean;
+  icon?: boolean;
+  onPress: () => void;
+}> = ({ label, active, icon, onPress }) => (
+  <TouchableOpacity
+    style={[styles.dropPill, active && styles.dropPillActive]}
+    onPress={onPress}
+    activeOpacity={0.7}
+  >
+    {icon && (
+      <CalendarIcon
+        width={SIZE(13)}
+        height={SIZE(13)}
+        stroke={active ? colors.primary : colors.textSecondary}
+      />
+    )}
+    <Text
+      allowFontScaling={false}
+      style={[styles.dropPillText, active && styles.dropPillTextActive]}
+      numberOfLines={1}
+    >
+      {label}
+    </Text>
+    <ArrowDownIcon
+      width={SIZE(10)}
+      height={SIZE(10)}
+      stroke={active ? colors.primary : colors.textSecondary}
+    />
+  </TouchableOpacity>
+);
 
 const AppointmentsScreen: React.FC = () => {
-  const insets = useSafeAreaInsets();
-  const { activeContext, activeDoctor } = useAppContext();
-  const isDoctor = activeContext?.role?.toLowerCase() === 'doctor';
+  const { activeDoctor } = useAppContext();
+  const { isOn, reload: reloadFeatures } = useFeatures();
+  const navigation = useNavigation<NavigationProp<SharedStackParamList>>();
+  const paymentsOn = isOn('payments');
+  const unconfirmedOn = isOn('booking.unconfirmed');
+  const refundsOn = isOn('payments.refunds');
+  const creditsOn = isOn('payments.credits');
+  const paymentFilters = PAYMENT_FILTERS.filter(
+    f =>
+      !(
+        (f.value === 'refunded' || f.value === 'refundPending') &&
+        !refundsOn
+      ) && !(f.value === 'openCredit' && !creditsOn),
+  );
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('');
+  const [listType, setListType] = useState<'all' | 'unconfirmed'>('all');
+  // Not confirmed list: which statuses (web default: waiting only)
+  const [unconfStatus, setUnconfStatus] = useState('open');
+  // Which dropdown list is open
+  const [picker, setPicker] = useState<
+    null | 'date' | 'list' | 'unconf' | 'payment'
+  >(null);
+  const [unconfCount, setUnconfCount] = useState(0);
+  const [unconfRow, setUnconfRow] = useState<UnconfirmedBooking | null>(null);
+  const [unconfFree, setUnconfFree] = useState<number | null>(null);
+  const bookingOn = isOn('booking');
+  const [menuToken, setMenuToken] = useState<TokenRef | null>(null);
 
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [filtered, setFiltered] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  // FlatList fires onEndReached on its own whenever the content is shorter
+  // than the screen (e.g. "Today" shows 1 card), which made it fetch page
+  // after page with no scrolling. Only auto-paginate after a real scroll.
+  const userScrolledRef = useRef(false);
+  const listHeightRef = useRef(0);
   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
 
   // Filters: Date Filter (Today, Tomorrow, This Week, Date Range, All)
@@ -212,6 +315,10 @@ const AppointmentsScreen: React.FC = () => {
   const [rangeStart, setRangeStart] = useState<string>('');
   const [rangeEnd, setRangeEnd] = useState<string>('');
   const [showRangeModal, setShowRangeModal] = useState(false);
+  // The date modal picks one day ('Date') or a range ('Date Range')
+  const [rangeMode, setRangeMode] = useState<'Date' | 'Date Range'>(
+    'Date Range',
+  );
   const [customStartInput, setCustomStartInput] = useState('');
   const [customEndInput, setCustomEndInput] = useState('');
 
@@ -219,160 +326,145 @@ const AppointmentsScreen: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('');
   const [showStatusModal, setShowStatusModal] = useState(false);
 
-  // Search
+  // Search (runs on the server, 2+ characters, after typing stops)
   const [search, setSearch] = useState('');
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
-
-  // Add Appointment Modal State
-  const [showBookingModal, setShowBookingModal] = useState(false);
-  const [bookingLoading, setBookingLoading] = useState(false);
-  const [bookingError, setBookingError] = useState('');
-  const [createdAppointment, setCreatedAppointment] =
-    useState<CreatedAppointment | null>(null);
-
-  // Booking Form State
-  const [clinicDoctors, setClinicDoctors] = useState<AppointmentDoctor[]>([]);
-  const [selectedDoctorId, setSelectedDoctorId] = useState<string>('');
-  const [selectedBookingDate, setSelectedBookingDate] = useState<string>(
-    getTodayStr(),
-  );
-  const [schedules, setSchedules] = useState<DoctorSchedule[]>([]);
-  const [selectedScheduleId, setSelectedScheduleId] = useState<string>('');
-  const [loadingSchedules, setLoadingSchedules] = useState(false);
-
-  // Patient Booking Fields
-  const [phone, setPhone] = useState('');
-  const [searchingPatient, setSearchingPatient] = useState(false);
-  const [foundPatient, setFoundPatient] = useState<Patient | null>(null);
-  const [patientName, setPatientName] = useState('');
-  const [patientGender, setPatientGender] = useState<
-    'Male' | 'Female' | 'Other'
-  >('Male');
-  const [patientAge, setPatientAge] = useState('');
-
-  // Upcoming 14 days for quick date selection
-  const upcomingBookingDates = useMemo(() => {
-    const list = [];
-    const now = new Date();
-    for (let i = 0; i < 14; i++) {
-      const d = new Date(now.getTime() + i * 86400000);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      const iso = `${y}-${m}-${day}`;
-      const weekday =
-        i === 0
-          ? 'Today'
-          : i === 1
-          ? 'Tmrw'
-          : d.toLocaleDateString('en-US', { weekday: 'short' });
-      const monthDay = d.toLocaleDateString('en-US', {
-        day: '2-digit',
-        month: 'short',
-      });
-      list.push({ iso, weekday, monthDay });
-    }
-    return list;
-  }, []);
-
-  const fetchAppointments = useCallback(async (pg = 1, refresh = false) => {
-    if (refresh) setRefreshing(true);
-    else if (pg === 1) setLoading(true);
-
-    try {
-      const res = await getAppointments(pg, 20);
-      if (res.success) {
-        const newItems = res.data;
-        setAppointments(prev => (pg === 1 ? newItems : [...prev, ...newItems]));
-        setHasMore(res.pagination.hasNextPage);
-        setPage(pg);
-      }
-    } catch {
-      // handled
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
+  const [serverSearch, setServerSearch] = useState('');
   useEffect(() => {
+    const t = setTimeout(() => {
+      const q = normalizeSearch(search);
+      setServerSearch(q.length >= 2 ? q : '');
+    }, 400);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // Booking sheet
+  const [showBookingModal, setShowBookingModal] = useState(false);
+
+  // Date params for the selected tab. Kept in a ref so fetchAppointments
+  // always uses the current tab without being re-created.
+  const dateParams = useMemo<AppointmentFilters>(
+    () => ({
+      ...getDateParams(dateFilter, rangeStart, rangeEnd),
+      ...(paymentsOn && paymentFilter === 'refundPending'
+        ? { refundPending: true }
+        : paymentsOn && paymentFilter === 'openCredit'
+        ? { openCredit: true }
+        : paymentsOn && paymentFilter && paymentFilter !== 'moved'
+        ? { paymentStatus: paymentFilter as PaymentStatus }
+        : {}),
+      ...(serverSearch ? { search: serverSearch } : {}),
+      ...(unconfirmedOn
+        ? {
+            type: listType,
+            ...(listType === 'unconfirmed'
+              ? {
+                  unconfirmedStatus: unconfStatus.split(
+                    ',',
+                  ) as UnconfStatus[] as AppointmentFilters['unconfirmedStatus'],
+                }
+              : {}),
+          }
+        : {}),
+    }),
+    [
+      dateFilter,
+      rangeStart,
+      rangeEnd,
+      paymentsOn,
+      paymentFilter,
+      serverSearch,
+      unconfirmedOn,
+      listType,
+      unconfStatus,
+    ],
+  );
+  const dateParamsRef = useRef(dateParams);
+  dateParamsRef.current = dateParams;
+  // Ignores responses from a tab the user has already left.
+  const requestIdRef = useRef(0);
+
+  const fetchAppointments = useCallback(
+    async (pg = 1, refresh = false) => {
+      if (pg > 1) {
+        // Guard against onEndReached firing several times for the same page
+        if (loadingMoreRef.current) return;
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+      } else if (refresh) setRefreshing(true);
+      else setLoading(true);
+
+      const requestId = ++requestIdRef.current;
+
+      try {
+        const res = await getAppointments(pg, PAGE_SIZE, dateParamsRef.current);
+        if (requestId !== requestIdRef.current) return; // tab changed meanwhile
+        if (res.success) {
+          const newItems = res.data ?? [];
+          setUnconfCount(res.counts?.unconfirmedOpen ?? 0);
+          setAppointments(prev =>
+            pg === 1 ? newItems : [...prev, ...newItems],
+          );
+          // Stop when the page is short or the server says it was the last one
+          setHasMore(
+            newItems.length >= PAGE_SIZE && !!res.pagination?.hasNextPage,
+          );
+          setPage(pg);
+        }
+      } catch (err) {
+        // The switch was turned off since the features were loaded
+        if (
+          requestId === requestIdRef.current &&
+          parseUnconfirmedError(err).code === 'FEATURE_DISABLED'
+        ) {
+          reloadFeatures();
+          setListType('all');
+        }
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        }
+      }
+    },
+    [reloadFeatures],
+  );
+
+  // A filter the clinic no longer has: go back to all
+  useEffect(() => {
+    if (
+      paymentFilter &&
+      (!paymentsOn || !paymentFilters.some(f => f.value === paymentFilter))
+    )
+      setPaymentFilter('');
+    if (!unconfirmedOn && listType !== 'all') setListType('all');
+  }, [paymentsOn, paymentFilters.length, unconfirmedOn]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load page 1 whenever the date tab / range changes
+  useEffect(() => {
+    userScrolledRef.current = false;
+    setAppointments([]);
+    setHasMore(false);
     fetchAppointments(1);
+  }, [dateParams, fetchAppointments]);
+
+  const refreshAll = useCallback(() => {
+    fetchAppointments(1, true);
   }, [fetchAppointments]);
-
-  // Tab counts based on appointment dates
-  const dateCounts = useMemo(() => {
-    const today = getTodayStr();
-    const tomorrow = getTomorrowStr();
-    const weekEnd = getWeekEndStr();
-
-    let todayCount = 0;
-    let tomorrowCount = 0;
-    let weekCount = 0;
-    let rangeCount = 0;
-
-    appointments.forEach(a => {
-      const aptDate = a.appointmentDate ? a.appointmentDate.split('T')[0] : '';
-      if (aptDate === today) todayCount++;
-      if (aptDate === tomorrow) tomorrowCount++;
-      if (aptDate >= today && aptDate <= weekEnd) weekCount++;
-      if (
-        rangeStart &&
-        rangeEnd &&
-        aptDate >= rangeStart &&
-        aptDate <= rangeEnd
-      )
-        rangeCount++;
-    });
-
-    return {
-      Today: todayCount,
-      Tomorrow: tomorrowCount,
-      'This Week': weekCount,
-      'Date Range': rangeCount,
-      All: appointments.length,
-    };
-  }, [appointments, rangeStart, rangeEnd]);
 
   // Filter Appointments by Date, Status & Search
   useEffect(() => {
-    const today = getTodayStr();
-    const tomorrow = getTomorrowStr();
-    const weekEnd = getWeekEndStr();
-
+    // Date filtering is done by the server (startDate / endDate).
+    // Status and search still run on the loaded pages until the API
+    // supports them.
     let list = appointments.filter(a => {
-      const aptDate = a.appointmentDate ? a.appointmentDate.split('T')[0] : '';
-
-      // Date filtering
-      if (dateFilter === 'Today' && aptDate !== today) return false;
-      if (dateFilter === 'Tomorrow' && aptDate !== tomorrow) return false;
-      if (dateFilter === 'This Week' && (aptDate < today || aptDate > weekEnd))
-        return false;
-      if (
-        dateFilter === 'Date Range' &&
-        rangeStart &&
-        rangeEnd &&
-        (aptDate < rangeStart || aptDate > rangeEnd)
-      ) {
-        return false;
-      }
-
       // Status filtering
       if (
         statusFilter &&
         a.tokenStatus?.toLowerCase() !== statusFilter.toLowerCase()
       ) {
         return false;
-      }
-
-      // Search query
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const matchesPatient = a.patient?.name?.toLowerCase().includes(q);
-        const matchesDoctor = a.doctor?.name?.toLowerCase().includes(q);
-        const matchesRef = a.referenceId?.toLowerCase().includes(q);
-        const matchesToken = String(a.tokenNumber).includes(q);
-        if (!matchesPatient && !matchesDoctor && !matchesRef && !matchesToken)
-          return false;
       }
 
       return true;
@@ -404,31 +496,37 @@ const AppointmentsScreen: React.FC = () => {
     });
 
     setFiltered(list);
-  }, [appointments, dateFilter, rangeStart, rangeEnd, statusFilter, search]);
+  }, [appointments, statusFilter]);
 
-  // Select Date Tab
+  // Date dropdown: Today / Tomorrow / This Week switch straight away;
+  // "Pick a date" and "Pick a date range" open the calendar (as on the web)
   const handleSelectDateTab = (tabId: DateFilterType) => {
-    if (tabId === 'Date Range') {
-      if (!rangeStart || !rangeEnd) {
-        setCustomStartInput(getTodayStr());
-        setCustomEndInput(getWeekEndStr());
-        setShowRangeModal(true);
-        return;
-      }
-      setDateFilter('Date Range');
+    if (tabId === 'Date' || tabId === 'Date Range') {
+      openDatePicker(tabId);
     } else {
       setDateFilter(tabId);
     }
   };
 
-  // Apply Range from Modal
+  const openDatePicker = (mode: 'Date' | 'Date Range') => {
+    setRangeMode(mode);
+    const same = dateFilter === mode;
+    setCustomStartInput((same && rangeStart) || getTodayStr());
+    setCustomEndInput(
+      mode === 'Date' ? '' : (same && rangeEnd) || getWeekEndStr(),
+    );
+    setShowRangeModal(true);
+  };
+
+  // Apply from the date modal
   const handleApplyRange = () => {
-    if (customStartInput.trim() && customEndInput.trim()) {
-      setRangeStart(customStartInput.trim());
-      setRangeEnd(customEndInput.trim());
-      setDateFilter('Date Range');
-      setShowRangeModal(false);
-    }
+    const start = customStartInput.trim();
+    const end = rangeMode === 'Date' ? start : customEndInput.trim();
+    if (!start || !end) return;
+    setRangeStart(start);
+    setRangeEnd(end);
+    setDateFilter(rangeMode);
+    setShowRangeModal(false);
   };
 
   // Preset Date Ranges
@@ -447,243 +545,104 @@ const AppointmentsScreen: React.FC = () => {
     setShowRangeModal(false);
   };
 
-  // Load Schedules for Selected Doctor & Booking Date
-  const loadDoctorSchedules = useCallback(
-    async (docId: string, dt: string) => {
-      const medId = activeContext?.medicalCenter.id;
-      if (!docId || !dt || !medId) return;
-      setLoadingSchedules(true);
-      setSelectedScheduleId('');
-      try {
-        const res = await getDoctorSchedule(docId, dt, medId);
-        if (res.success && res.data) {
-          setSchedules(res.data);
-          const firstAvailable = res.data.find(s => {
-            if (s.remainingTokenCount <= 0) return false;
-            const [h, m] = s.stopTime.split(':').map(Number);
-            const stop = new Date();
-            stop.setHours(h, m, 0, 0);
-            return !(dt === getTodayStr() && new Date() > stop);
-          });
-          if (firstAvailable) {
-            setSelectedScheduleId(firstAvailable.id);
-          } else if (res.data.length > 0) {
-            setSelectedScheduleId(res.data[0].id);
-          }
-        } else {
-          setSchedules([]);
-        }
-      } catch {
-        setSchedules([]);
-      } finally {
-        setLoadingSchedules(false);
-      }
-    },
-    [activeContext?.medicalCenter.id],
-  );
-
-  // Reset Booking Form
-  const resetBookingForm = (keepDoctorAndDate = false) => {
-    setBookingError('');
-    setCreatedAppointment(null);
-    setPhone('');
-    setPatientName('');
-    setPatientAge('');
-    setFoundPatient(null);
-    if (!keepDoctorAndDate) {
-      setSelectedBookingDate(getTodayStr());
-    }
-  };
-
-  // Open Booking Modal
-  const handleOpenBookingModal = async () => {
-    resetBookingForm();
-    setShowBookingModal(true);
-
-    try {
-      const res = await getDoctors(activeContext?.medicalCenter.id);
-      if (res.success && res.data.length > 0) {
-        setClinicDoctors(res.data);
-        const docId =
-          isDoctor && activeDoctor ? activeDoctor.id : res.data[0].id;
-        setSelectedDoctorId(docId);
-        loadDoctorSchedules(docId, selectedBookingDate);
-      }
-    } catch {
-      // silent
-    }
-  };
-
-  // Booking: Doctor changed
-  const handleSelectDoctor = (docId: string) => {
-    setSelectedDoctorId(docId);
-    loadDoctorSchedules(docId, selectedBookingDate);
-  };
-
-  // Booking: Date changed
-  const handleSelectBookingDate = (dt: string) => {
-    setSelectedBookingDate(dt);
-    if (selectedDoctorId) {
-      loadDoctorSchedules(selectedDoctorId, dt);
-    }
-  };
-
-  // Booking: Phone lookup
-  const handlePhoneChange = async (val: string) => {
-    const cleaned = val.replace(/\D/g, '').slice(0, 10);
-    setPhone(cleaned);
-    if (cleaned.length === 10) {
-      setSearchingPatient(true);
-      try {
-        const res = await searchPatients(cleaned);
-        if (res.success && res.data.length > 0) {
-          const p = res.data[0];
-          setFoundPatient(p);
-          setPatientName(p.name);
-          if (
-            p.gender === 'Male' ||
-            p.gender === 'Female' ||
-            p.gender === 'Other'
-          ) {
-            setPatientGender(p.gender);
-          }
-          if (p.dateOfBirth) {
-            const ageStr = getAgeFromDob(p.dateOfBirth).replace(' yrs', '');
-            setPatientAge(ageStr);
-          }
-        } else {
-          setFoundPatient(null);
-        }
-      } catch {
-        setFoundPatient(null);
-      } finally {
-        setSearchingPatient(false);
-      }
-    } else {
-      setFoundPatient(null);
-    }
-  };
-
-  // Booking: Submit
-  const handleBookAppointment = async () => {
-    if (!selectedDoctorId) {
-      setBookingError('Please select a doctor.');
-      return;
-    }
-    if (!selectedScheduleId) {
-      setBookingError('Please choose a consultation session slot.');
-      return;
-    }
-
-    const selectedSchedule = schedules.find(s => s.id === selectedScheduleId);
-    if (!selectedSchedule) {
-      setBookingError('Please choose a consultation session slot.');
-      return;
-    }
-    if (selectedSchedule.remainingTokenCount <= 0) {
-      setBookingError(
-        'No tokens left for this session. Please select another slot.',
-      );
-      return;
-    }
-    const [h, m] = selectedSchedule.stopTime.split(':').map(Number);
-    const stopTimeDate = new Date();
-    stopTimeDate.setHours(h, m, 0, 0);
-    if (selectedBookingDate === getTodayStr() && new Date() > stopTimeDate) {
-      setBookingError(
-        'This session has already ended for today. Please pick an upcoming date or session.',
-      );
-      return;
-    }
-
-    if (!phone.trim() || phone.trim().length !== 10) {
-      setBookingError('Please enter a valid 10-digit mobile number.');
-      return;
-    }
-    if (!patientName.trim()) {
-      setBookingError('Please enter the patient full name.');
-      return;
-    }
-    if (!foundPatient && !patientAge.trim()) {
-      setBookingError('Please enter the patient age.');
-      return;
-    }
-
-    setBookingError('');
-    setBookingLoading(true);
-
-    try {
-      let patientId = foundPatient?.id;
-      if (!patientId) {
-        const pRes = await createPatient({
-          name: patientName.trim(),
-          phoneNumber: phone.trim(),
-          gender: patientGender.toLowerCase() as 'male' | 'female' | 'other',
-          dateOfBirth: getDobFromAge(patientAge),
-        });
-        if (!pRes.success) {
-          setBookingError(pRes.message || 'Failed to create patient record.');
-          setBookingLoading(false);
-          return;
-        }
-        patientId = pRes.data.id;
-      }
-
-      const apptRes = await createAppointment({
-        appointmentDate: selectedBookingDate,
-        doctorScheduleId: selectedScheduleId,
-        patientId,
-      });
-
-      if (apptRes.success) {
-        setCreatedAppointment(apptRes.data);
-        fetchAppointments(1, true);
-      } else {
-        setBookingError('Failed to create appointment.');
-      }
-    } catch (err: any) {
-      const respData = err?.response?.data;
-      const rawMsg =
-        respData?.message ||
-        respData?.error ||
-        err?.message ||
-        'Failed to book appointment.';
-      const detailedMsg = Array.isArray(rawMsg)
-        ? rawMsg.join(', ')
-        : typeof rawMsg === 'object'
-        ? JSON.stringify(rawMsg)
-        : String(rawMsg);
-      setBookingError(detailedMsg);
-    } finally {
-      setBookingLoading(false);
-    }
-  };
-
-  const handleStatusUpdate = async (
-    id: string,
-    status: 'pending' | 'done' | 'cancelled' | 'skipped' | 'ongoing',
-  ) => {
-    setActionLoading(id);
-    try {
-      await updateAppointmentStatus(id, status);
-      setAppointments(prev =>
-        prev.map(a => (a.id === id ? { ...a, tokenStatus: status } : a)),
-      );
-      if (status === 'done' || status === 'cancelled' || status === 'skipped') {
-        setExpandedCardId(prev => (prev === id ? null : prev));
-      }
-    } catch {
-      // error handled gracefully
-    } finally {
-      setActionLoading(null);
-    }
+  const renderUnconfirmed = (item: Appointment) => {
+    const u = item.unconfirmed!;
+    const open = u.status === 'open';
+    return (
+      <TouchableOpacity
+        style={styles.card}
+        activeOpacity={0.8}
+        disabled={!open}
+        onPress={() => {
+          const b = bookingFromRow(item);
+          if (!b) return;
+          // Doctor logins get rows without the doctor: it's them
+          if (!b.doctor.id && activeDoctor)
+            b.doctor = { id: activeDoctor.id, name: activeDoctor.name };
+          setUnconfFree(u.freeTokens);
+          setUnconfRow(b);
+        }}
+      >
+        <View style={styles.cardHeader}>
+          <View style={styles.avatarWrap}>
+            <Image source={userProfileImg} style={styles.patientAvatar} />
+          </View>
+          <View style={styles.patientMetaCol}>
+            <Text
+              allowFontScaling={false}
+              style={styles.patientName}
+              numberOfLines={1}
+            >
+              {item.patient?.name || 'Unnamed Patient'}
+            </Text>
+            <Text
+              allowFontScaling={false}
+              style={styles.cancelReasonText}
+              numberOfLines={2}
+            >
+              {formatDate(item.appointmentDate)} ·{' '}
+              {to12h(item.schedule?.startTime)} · {item.doctor?.name ?? ''}
+              {'\n'}+91 {item.patient?.phoneNumber}
+              {u.callAttempts
+                ? ` · ${u.callAttempts} call${u.callAttempts > 1 ? 's' : ''}${
+                    u.lastCallResult
+                      ? ` (${CALL_RESULT_LABELS[u.lastCallResult]})`
+                      : ''
+                  }`
+                : ''}
+            </Text>
+            {u.note ? (
+              <Text
+                allowFontScaling={false}
+                style={styles.cancelReasonText}
+                numberOfLines={1}
+              >
+                Note: {u.note}
+              </Text>
+            ) : null}
+            <View style={styles.tagRow}>
+              <Pill
+                label={
+                  u.status === 'confirmed' && u.appointment
+                    ? `Confirmed · token ${u.appointment.tokenNumber}`
+                    : UNCONF_STATUS_LABEL[u.status] ?? u.status
+                }
+                {...(open
+                  ? { bg: '#FFF4E5', text: '#B54708' }
+                  : u.status === 'confirmed'
+                  ? { bg: '#ECFDF3', text: '#027A48' }
+                  : { bg: '#F2F4F7', text: '#475467' })}
+              />
+              {open && u.sessionUnavailable ? (
+                <Pill
+                  label={
+                    u.reason === 'leave' ? 'Doctor on leave' : 'Session removed'
+                  }
+                  bg="#FEF3F2"
+                  text="#B42318"
+                />
+              ) : null}
+              {open && u.freeTokens === 0 ? (
+                <Pill label="Session full" bg="#FEF3F2" text="#B42318" />
+              ) : null}
+            </View>
+          </View>
+        </View>
+      </TouchableOpacity>
+    );
   };
 
   const renderItem = ({ item }: { item: Appointment }) => {
-    const isPending = item.tokenStatus === 'pending';
-    const isOngoing = item.tokenStatus === 'ongoing';
-    const isItemLoading = actionLoading === item.id;
+    if (item.kind === 'unconfirmed' && item.unconfirmed)
+      return renderUnconfirmed(item);
     const isExpanded = expandedCardId === item.id;
+    const payBadge = paymentsOn ? paymentBadge(item) : null;
+    const isFollowUp = !!linkId(item.followUpOf);
+    const hasFollowUps = (item.followUps?.length ?? 0) > 0;
+    const movedTo = !!linkId(item.movedTo);
+    const movedFrom = !!linkId(item.movedFrom);
+    const showTags =
+      !!payBadge || isFollowUp || hasFollowUps || movedTo || movedFrom;
 
     return (
       <TouchableOpacity
@@ -720,7 +679,7 @@ const AppointmentsScreen: React.FC = () => {
                 style={styles.basicDoctorText}
                 numberOfLines={1}
               >
-                Dr. {item.doctor?.name || 'General Physician'}
+                {drName(item.doctor?.name)}
               </Text>
               <View style={styles.metaDot} />
               <View style={styles.basicDateRow}>
@@ -756,6 +715,22 @@ const AppointmentsScreen: React.FC = () => {
           </View>
         </View>
 
+        {showTags && (
+          <View style={styles.tagRow}>
+            {payBadge && <Pill {...payBadge} />}
+            {isFollowUp && (
+              <Pill label="Follow-up" bg="#F4F3FF" text="#5925DC" />
+            )}
+            {hasFollowUps && (
+              <Pill label="Has follow-up" bg="#F4F3FF" text="#5925DC" />
+            )}
+            {movedFrom && (
+              <Pill label="Rescheduled" bg="#EFF8FF" text="#175CD3" />
+            )}
+            {movedTo && <Pill label="Moved" bg="#F2F4F7" text="#475467" />}
+          </View>
+        )}
+
         {/* Expanded Details: only shown when card is expanded */}
         {isExpanded && (
           <View style={styles.expandedContent}>
@@ -785,7 +760,7 @@ const AppointmentsScreen: React.FC = () => {
                   style={styles.doctorValue}
                   numberOfLines={1}
                 >
-                  Dr. {item.doctor?.name || 'General Physician'}
+                  {drName(item.doctor?.name)}
                   {item.doctor?.specialties?.[0]?.name ? (
                     <Text allowFontScaling={false} style={styles.specialtyTag}>
                       {' '}
@@ -822,76 +797,95 @@ const AppointmentsScreen: React.FC = () => {
               </View>
             </View>
 
-            {/* Action Buttons */}
-            {isPending && (
-              <View style={styles.actionsRow}>
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.actionCancel]}
-                  onPress={() => handleStatusUpdate(item.id, 'cancelled')}
-                  disabled={isItemLoading}
-                  activeOpacity={0.7}
-                >
-                  {isItemLoading ? (
-                    <ActivityIndicator size="small" color={colors.danger} />
-                  ) : (
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.actionCancelText}
-                    >
-                      Cancel Consultation
-                    </Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            )}
+            {item.tokenStatus === 'cancelled' && item.cancelReason ? (
+              <Text allowFontScaling={false} style={styles.cancelReasonText}>
+                Cancelled: {cancelReasonLabel(item.cancelReason)}
+              </Text>
+            ) : null}
 
-            {isOngoing && (
-              <View style={styles.actionsRow}>
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.actionDone]}
-                  onPress={() => handleStatusUpdate(item.id, 'done')}
-                  disabled={isItemLoading}
-                  activeOpacity={0.7}
-                >
-                  {isItemLoading ? (
-                    <ActivityIndicator size="small" color={colors.white} />
-                  ) : (
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.actionDoneText}
-                    >
-                      Mark Complete
-                    </Text>
-                  )}
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.actionSkip]}
-                  onPress={() => handleStatusUpdate(item.id, 'skipped')}
-                  disabled={isItemLoading}
-                  activeOpacity={0.7}
-                >
-                  <Text allowFontScaling={false} style={styles.actionSkipText}>
-                    Skip Token
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
+            {/* Actions: status, payment, reschedule, follow-up, edit, history */}
+            <View style={styles.actionsRow}>
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.actionManage]}
+                onPress={() => setMenuToken(toTokenRef(item))}
+                activeOpacity={0.7}
+              >
+                <Text allowFontScaling={false} style={styles.actionManageText}>
+                  Manage token
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
       </TouchableOpacity>
     );
   };
 
+  // Dropdown labels and options (same wording as the web)
+  const dateLabel = (f: DateFilterType) =>
+    f === 'Date'
+      ? dateFilter === 'Date' && rangeStart
+        ? `Date: ${formatShortDate(rangeStart)}`
+        : 'Pick a date…'
+      : f === 'Date Range'
+      ? dateFilter === 'Date Range' && rangeStart && rangeEnd
+        ? `${formatShortDate(rangeStart)} – ${formatShortDate(rangeEnd)}`
+        : 'Pick a date range…'
+      : f;
+  const showingUnconf = unconfirmedOn && listType === 'unconfirmed';
+  const canApplyDate =
+    !!customStartInput && (rangeMode === 'Date' || !!customEndInput);
+  const listOptions = [
+    { value: 'all', label: 'All bookings' },
+    {
+      value: 'unconfirmed',
+      label: `Not confirmed${unconfCount ? ` (${unconfCount})` : ''}`,
+    },
+  ];
+  const pickerOptions: Array<{ value: string; label: string }> =
+    picker === 'date'
+      ? (['Today', 'Tomorrow', 'This Week', 'Date', 'Date Range'] as const).map(
+          f => ({ value: f, label: dateLabel(f) }),
+        )
+      : picker === 'list'
+      ? listOptions
+      : picker === 'unconf'
+      ? UNCONF_STATUS_OPTIONS
+      : picker === 'payment'
+      ? paymentFilters.map(f => ({ value: f.value, label: f.label }))
+      : [];
+  const pickerValue =
+    picker === 'date'
+      ? dateFilter
+      : picker === 'list'
+      ? listType
+      : picker === 'unconf'
+      ? unconfStatus
+      : paymentFilter;
+  const pickerTitle =
+    picker === 'date'
+      ? 'Date'
+      : picker === 'list'
+      ? 'Bookings'
+      : picker === 'unconf'
+      ? 'Not confirmed status'
+      : 'Payment';
+  const choose = (value: string) => {
+    const which = picker;
+    setPicker(null);
+    if (which === 'date') handleSelectDateTab(value as DateFilterType);
+    else if (which === 'list') {
+      setListType(value as 'all' | 'unconfirmed');
+      setPaymentFilter('');
+    } else if (which === 'unconf') setUnconfStatus(value);
+    else if (which === 'payment') setPaymentFilter(value as PaymentFilter);
+  };
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
+      <StatusBarFill />
       {/* Flat White Header Bar */}
-      <View style={styles.header}>
-        <View style={styles.headerTopRow}>
-          <Text allowFontScaling={false} style={styles.headerTitle}>
-            Appointments
-          </Text>
-        </View>
-      </View>
+      <AppHeader title="Appointments" inset={false} border={false} />
 
       {/* Search Bar + Status Filter Pill */}
       <View style={styles.searchContainer}>
@@ -951,65 +945,64 @@ const AppointmentsScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* Single Line Date Filter Tabs (Today, Tomorrow, This Week, Date Range, All) */}
+      {/* Filters: dropdowns like the web (date, booking type, status / payment) */}
       <View style={styles.filterTabsContainer}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterScrollContent}
         >
-          {DATE_TABS.map(tab => {
-            const isActive = dateFilter === tab.id;
-            const count = dateCounts[tab.id];
-
-            const isCustomRange =
-              tab.id === 'Date Range' && rangeStart && rangeEnd;
-            const displayLabel = isCustomRange
-              ? `${formatShortDate(rangeStart)} – ${formatShortDate(rangeEnd)}`
-              : tab.label;
-
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                style={[styles.filterTab, isActive && styles.filterTabActive]}
-                onPress={() => handleSelectDateTab(tab.id)}
-                activeOpacity={0.7}
-              >
-                {tab.id === 'Date Range' && (
-                  <CalendarIcon
-                    width={SIZE(13)}
-                    height={SIZE(13)}
-                    stroke={isActive ? colors.white : colors.textSecondary}
-                  />
-                )}
-                <Text
-                  allowFontScaling={false}
-                  style={[
-                    styles.filterTabText,
-                    isActive && styles.filterTabTextActive,
-                  ]}
-                >
-                  {displayLabel}
-                </Text>
-                <View
-                  style={[
-                    styles.filterTabCount,
-                    isActive && styles.filterTabCountActive,
-                  ]}
-                >
-                  <Text
-                    allowFontScaling={false}
-                    style={[
-                      styles.filterTabCountText,
-                      isActive && styles.filterTabCountTextActive,
-                    ]}
-                  >
-                    {count}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            );
-          })}
+          <DropPill
+            icon
+            label={dateLabel(dateFilter)}
+            active={dateFilter !== 'Today'}
+            onPress={() => setPicker('date')}
+          />
+          {(dateFilter === 'Date' || dateFilter === 'Date Range') && (
+            <TouchableOpacity
+              style={styles.dropIconBtn}
+              onPress={() => openDatePicker(dateFilter)}
+              accessibilityLabel={
+                dateFilter === 'Date' ? 'Change date' : 'Change date range'
+              }
+            >
+              <CalendarIcon
+                width={SIZE(15)}
+                height={SIZE(15)}
+                stroke={colors.textSecondary}
+              />
+            </TouchableOpacity>
+          )}
+          {unconfirmedOn && (
+            <DropPill
+              label={
+                listOptions.find(o => o.value === listType)?.label ??
+                'All bookings'
+              }
+              active={listType !== 'all'}
+              onPress={() => setPicker('list')}
+            />
+          )}
+          {showingUnconf && (
+            <DropPill
+              label={
+                UNCONF_STATUS_OPTIONS.find(o => o.value === unconfStatus)
+                  ?.label ?? 'All statuses'
+              }
+              active={unconfStatus !== ALL_UNCONF}
+              onPress={() => setPicker('unconf')}
+            />
+          )}
+          {paymentsOn && !showingUnconf && (
+            <DropPill
+              label={
+                paymentFilters.find(f => f.value === paymentFilter)?.label ??
+                'All payments'
+              }
+              active={!!paymentFilter}
+              onPress={() => setPicker('payment')}
+            />
+          )}
         </ScrollView>
       </View>
 
@@ -1034,16 +1027,20 @@ const AppointmentsScreen: React.FC = () => {
             No appointments found
           </Text>
           <Text allowFontScaling={false} style={styles.emptySubtitle}>
-            {search || statusFilter || dateFilter !== 'Today'
+            {search || statusFilter || paymentFilter || dateFilter !== 'Today'
               ? 'Try adjusting your date selection, search query, or status filter.'
               : 'There are no appointments registered for today.'}
           </Text>
-          {(search || statusFilter || dateFilter !== 'Today') && (
+          {(search ||
+            statusFilter ||
+            paymentFilter ||
+            dateFilter !== 'Today') && (
             <TouchableOpacity
               style={styles.resetButton}
               onPress={() => {
                 setSearch('');
                 setStatusFilter('');
+                setPaymentFilter('');
                 setDateFilter('Today');
                 setRangeStart('');
                 setRangeEnd('');
@@ -1067,28 +1064,47 @@ const AppointmentsScreen: React.FC = () => {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => fetchAppointments(1, true)}
+              onRefresh={refreshAll}
               tintColor={colors.primary}
               colors={[colors.primary]}
             />
           }
+          onScrollBeginDrag={() => {
+            userScrolledRef.current = true;
+          }}
           onEndReached={() => {
-            if (hasMore && !loading) fetchAppointments(page + 1);
+            if (
+              userScrolledRef.current &&
+              hasMore &&
+              !loading &&
+              !loadingMore
+            ) {
+              fetchAppointments(page + 1);
+            }
           }}
           onEndReachedThreshold={0.3}
+          // Only a spinner while the next page loads; nothing at the end
           ListFooterComponent={
-            hasMore ? (
+            loadingMore ? (
               <View style={styles.listFooter}>
                 <ActivityIndicator size="small" color={colors.primary} />
               </View>
-            ) : (
-              <View style={styles.listFooter}>
-                <Text allowFontScaling={false} style={styles.listFooterText}>
-                  End of appointments
-                </Text>
-              </View>
-            )
+            ) : undefined
           }
+          // A short (filtered) list can't be scrolled to its end, so load the
+          // next page straight away while the content doesn't fill the screen
+          onLayout={e => {
+            listHeightRef.current = e.nativeEvent.layout.height;
+          }}
+          onContentSizeChange={(_, h) => {
+            if (
+              h < listHeightRef.current &&
+              hasMore &&
+              !loading &&
+              !loadingMore
+            )
+              fetchAppointments(page + 1);
+          }}
         />
       )}
 
@@ -1100,105 +1116,131 @@ const AppointmentsScreen: React.FC = () => {
         onRequestClose={() => setShowRangeModal(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.rangeDialogBox}>
-            <View style={styles.dialogHeader}>
-              <View>
-                <Text allowFontScaling={false} style={styles.dialogTitle}>
-                  Select Date Range
-                </Text>
-                <Text allowFontScaling={false} style={styles.dialogSubtitle}>
-                  Filter appointments across days
-                </Text>
+          <View style={[styles.rangeDialogBox, styles.rangeDialogLimit]}>
+            <ScrollView
+              contentContainerStyle={styles.rangeDialogContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.dialogHeader}>
+                <View>
+                  <Text allowFontScaling={false} style={styles.dialogTitle}>
+                    {rangeMode === 'Date' ? 'Select Date' : 'Select Date Range'}
+                  </Text>
+                  <Text allowFontScaling={false} style={styles.dialogSubtitle}>
+                    {rangeMode === 'Date'
+                      ? 'Show appointments on one day'
+                      : 'Filter appointments across days'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setShowRangeModal(false)}
+                  style={styles.dialogCloseBtn}
+                >
+                  <Text allowFontScaling={false} style={styles.dialogCloseText}>
+                    ✕
+                  </Text>
+                </TouchableOpacity>
               </View>
-              <TouchableOpacity
-                onPress={() => setShowRangeModal(false)}
-                style={styles.dialogCloseBtn}
-              >
-                <Text allowFontScaling={false} style={styles.dialogCloseText}>
-                  ✕
-                </Text>
-              </TouchableOpacity>
-            </View>
 
-            {/* Quick Presets */}
-            <Text allowFontScaling={false} style={styles.presetLabel}>
-              Quick Presets
-            </Text>
-            <View style={styles.presetsRow}>
-              <TouchableOpacity
-                style={styles.presetChip}
-                onPress={() => handlePresetRange(7)}
-              >
-                <Text allowFontScaling={false} style={styles.presetChipText}>
-                  Next 7 Days
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.presetChip}
-                onPress={() => handlePresetRange(14)}
-              >
-                <Text allowFontScaling={false} style={styles.presetChipText}>
-                  Next 14 Days
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.presetChip}
-                onPress={() => handlePresetRange(30)}
-              >
-                <Text allowFontScaling={false} style={styles.presetChipText}>
-                  Next 30 Days
-                </Text>
-              </TouchableOpacity>
-            </View>
+              {rangeMode === 'Date Range' && (
+                <>
+                  {/* Quick Presets */}
+                  <Text allowFontScaling={false} style={styles.presetLabel}>
+                    Quick Presets
+                  </Text>
+                  <View style={styles.presetsRow}>
+                    <TouchableOpacity
+                      style={styles.presetChip}
+                      onPress={() => handlePresetRange(7)}
+                    >
+                      <Text
+                        allowFontScaling={false}
+                        style={styles.presetChipText}
+                      >
+                        Next 7 Days
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.presetChip}
+                      onPress={() => handlePresetRange(14)}
+                    >
+                      <Text
+                        allowFontScaling={false}
+                        style={styles.presetChipText}
+                      >
+                        Next 14 Days
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.presetChip}
+                      onPress={() => handlePresetRange(30)}
+                    >
+                      <Text
+                        allowFontScaling={false}
+                        style={styles.presetChipText}
+                      >
+                        Next 30 Days
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              )}
 
-            {/* Manual Date Inputs */}
-            <View style={styles.customDateInputsRow}>
-              <View style={{ flex: 1 }}>
-                <Text allowFontScaling={false} style={styles.inputLabel}>
-                  From Date
-                </Text>
-                <TextInput
-                  allowFontScaling={false}
-                  style={styles.modalInput}
+              {/* Date pickers (calendar opens under each field) */}
+              <View style={styles.customDateInputsCol}>
+                <DateField
+                  label={rangeMode === 'Date' ? 'Date' : 'From date'}
                   value={customStartInput}
-                  onChangeText={setCustomStartInput}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.placeholder}
+                  onChange={v => {
+                    setCustomStartInput(v);
+                    // Keep the range the right way round
+                    if (customEndInput && v > customEndInput)
+                      setCustomEndInput(v);
+                  }}
                 />
+                {rangeMode === 'Date Range' && (
+                  <DateField
+                    label="To date"
+                    value={customEndInput}
+                    onChange={setCustomEndInput}
+                    minDate={customStartInput || undefined}
+                  />
+                )}
               </View>
-              <View style={{ flex: 1 }}>
-                <Text allowFontScaling={false} style={styles.inputLabel}>
-                  To Date
-                </Text>
-                <TextInput
-                  allowFontScaling={false}
-                  style={styles.modalInput}
-                  value={customEndInput}
-                  onChangeText={setCustomEndInput}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.placeholder}
-                />
-              </View>
-            </View>
 
-            <View style={styles.dialogButtonsRow}>
-              <TouchableOpacity
-                style={styles.dialogCancelBtn}
-                onPress={() => setShowRangeModal(false)}
-              >
-                <Text allowFontScaling={false} style={styles.dialogCancelText}>
-                  Cancel
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.dialogApplyBtn}
-                onPress={handleApplyRange}
-              >
-                <Text allowFontScaling={false} style={styles.dialogApplyText}>
-                  Apply Range
-                </Text>
-              </TouchableOpacity>
-            </View>
+              <View style={styles.dialogButtonsRow}>
+                <TouchableOpacity
+                  style={styles.dialogCancelBtn}
+                  onPress={() => setShowRangeModal(false)}
+                >
+                  <Text
+                    allowFontScaling={false}
+                    style={styles.dialogCancelText}
+                  >
+                    Cancel
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.dialogApplyBtn,
+                    !canApplyDate && styles.dialogApplyBtnDisabled,
+                  ]}
+                  onPress={handleApplyRange}
+                  disabled={!canApplyDate}
+                >
+                  {/* key: re-measure when the label changes (Android cuts it off otherwise) */}
+                  <Text
+                    key={rangeMode}
+                    allowFontScaling={false}
+                    style={styles.dialogApplyText}
+                    numberOfLines={1}
+                  >
+                    {rangeMode === 'Date' ? 'Apply' : 'Apply Range'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -1257,823 +1299,151 @@ const AppointmentsScreen: React.FC = () => {
         </TouchableOpacity>
       </Modal>
 
-      {/* Restyled New Appointment Bottom Sheet Modal */}
+      {/* Filter dropdown list (date, bookings, status, payment) */}
       <Modal
-        visible={showBookingModal}
-        animationType="slide"
-        transparent={true}
-        statusBarTranslucent={true}
-        onRequestClose={() => {
-          setShowBookingModal(false);
-          resetBookingForm();
-        }}
+        visible={picker !== null}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setPicker(null)}
       >
-        <View style={styles.sheetOverlay}>
-          <TouchableOpacity
-            style={styles.sheetBackdrop}
-            activeOpacity={1}
-            onPress={() => {
-              setShowBookingModal(false);
-              resetBookingForm();
-            }}
-          />
-
-          <KeyboardAvoidingView
-            style={styles.sheetContainer}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          >
-            {/* Sheet Drag Handle */}
-            <View style={styles.sheetHandleWrap}>
-              <View style={styles.sheetHandle} />
-            </View>
-
-            {/* Modal Header */}
-            <View style={styles.modalHeader}>
-              <View>
-                <Text allowFontScaling={false} style={styles.modalTitle}>
-                  {createdAppointment
-                    ? 'Appointment Booked'
-                    : 'Schedule Appointment'}
-                </Text>
-                <Text allowFontScaling={false} style={styles.modalSubtitle}>
-                  {createdAppointment
-                    ? 'Consultation token generated successfully'
-                    : 'Assign patient token and doctor session'}
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => {
-                  setShowBookingModal(false);
-                  resetBookingForm();
-                }}
-                style={styles.modalCloseBtn}
-                hitSlop={{
-                  top: SIZE(10),
-                  bottom: SIZE(10),
-                  left: SIZE(10),
-                  right: SIZE(10),
-                }}
-              >
-                <Text allowFontScaling={false} style={styles.modalCloseText}>
-                  ✕
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {createdAppointment ? (
-              /* Booking Confirmation Screen */
-              <ScrollView
-                style={{ flex: 1 }}
-                contentContainerStyle={styles.confirmationScroll}
-                showsVerticalScrollIndicator={false}
-              >
-                {/* Token Hero Card */}
-                <View style={styles.tokenHeroCard}>
-                  <Text allowFontScaling={false} style={styles.tokenHeroLabel}>
-                    TOKEN NUMBER
-                  </Text>
-                  <Text allowFontScaling={false} style={styles.tokenHeroNumber}>
-                    #{createdAppointment.tokenNumber}
-                  </Text>
-                  <View style={styles.tokenHeroBadge}>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.tokenHeroBadgeText}
-                    >
-                      Booked & Confirmed
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Patient Card */}
-                <View style={styles.confirmSectionCard}>
-                  <Text
-                    allowFontScaling={false}
-                    style={styles.confirmSectionTitle}
-                  >
-                    PATIENT DETAILS
-                  </Text>
-                  <View style={styles.confirmProfileRow}>
-                    <Image
-                      source={userProfileImg}
-                      style={styles.confirmProfileAvatar}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.confirmProfileName}
-                      >
-                        {createdAppointment.patient?.name || 'Patient'}
-                      </Text>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.confirmProfileMeta}
-                      >
-                        +91 {createdAppointment.patient?.phoneNumber || phone} •{' '}
-                        {createdAppointment.patient?.gender || patientGender}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-
-                {/* Doctor Card */}
-                <View style={styles.confirmSectionCard}>
-                  <Text
-                    allowFontScaling={false}
-                    style={styles.confirmSectionTitle}
-                  >
-                    ASSIGNED DOCTOR
-                  </Text>
-                  <View style={styles.confirmProfileRow}>
-                    <Image
-                      source={doctorProfileImg}
-                      style={styles.confirmProfileAvatar}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.confirmProfileName}
-                      >
-                        {createdAppointment.doctor?.name || 'Doctor'}
-                      </Text>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.confirmProfileMeta}
-                      >
-                        {createdAppointment.doctor?.specialties?.[0]?.name ||
-                          'Specialist Consultant'}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-
-                {/* Booking Summary Box */}
-                <View style={styles.confirmDetailsBox}>
-                  <View style={styles.confirmDetailRow}>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDetailLabel}
-                    >
-                      Appointment Date
-                    </Text>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDetailValue}
-                    >
-                      {formatDate(createdAppointment.appointmentDate)}
-                    </Text>
-                  </View>
-                  <View style={styles.confirmDetailDivider} />
-                  <View style={styles.confirmDetailRow}>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDetailLabel}
-                    >
-                      Session Time
-                    </Text>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDetailValue}
-                    >
-                      {to12h(createdAppointment.schedule?.startTime)} –{' '}
-                      {to12h(createdAppointment.schedule?.stopTime)}
-                    </Text>
-                  </View>
-                  <View style={styles.confirmDetailDivider} />
-                  <View style={styles.confirmDetailRow}>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDetailLabel}
-                    >
-                      Reference ID
-                    </Text>
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDetailValue}
-                    >
-                      #{createdAppointment.referenceId}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Bottom Done / Book Next Buttons */}
-                <View
-                  style={[
-                    styles.confirmActionsRow,
-                    { paddingBottom: Math.max(insets.bottom, SIZE(16)) },
-                  ]}
-                >
+        <TouchableOpacity
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={() => setPicker(null)}
+        >
+          <View style={styles.statusDialogBox}>
+            <Text allowFontScaling={false} style={styles.dialogTitle}>
+              {pickerTitle}
+            </Text>
+            <View style={styles.statusOptionsList}>
+              {pickerOptions.map(opt => {
+                const isSelected = pickerValue === opt.value;
+                return (
                   <TouchableOpacity
-                    style={styles.bookAnotherBtn}
-                    onPress={() => resetBookingForm(true)}
-                    activeOpacity={0.8}
-                  >
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.bookAnotherBtnText}
-                    >
-                      Book Another
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.confirmDoneBtn}
-                    onPress={() => {
-                      setShowBookingModal(false);
-                      resetBookingForm();
-                    }}
-                    activeOpacity={0.8}
-                  >
-                    <Text
-                      allowFontScaling={false}
-                      style={styles.confirmDoneBtnText}
-                    >
-                      Done
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </ScrollView>
-            ) : (
-              /* Booking Form */
-              <View style={{ flex: 1 }}>
-                <ScrollView
-                  style={{ flex: 1 }}
-                  contentContainerStyle={styles.modalScroll}
-                  keyboardShouldPersistTaps="handled"
-                  showsVerticalScrollIndicator={false}
-                >
-                  {bookingError ? (
-                    <View style={styles.errorBanner}>
-                      <Text allowFontScaling={false} style={styles.errorText}>
-                        {bookingError}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  {/* 1. Patient Information */}
-                  <View style={styles.formCard}>
-                    <View style={styles.formCardHeader}>
-                      <View style={styles.stepNumBadge}>
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.stepNumText}
-                        >
-                          1
-                        </Text>
-                      </View>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.formCardTitle}
-                      >
-                        Patient Information
-                      </Text>
-                    </View>
-
-                    <Text allowFontScaling={false} style={styles.inputLabel}>
-                      Mobile Number{' '}
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.requiredAsterisk}
-                      >
-                        *
-                      </Text>
-                    </Text>
-                    <View style={styles.phoneInputWrap}>
-                      <View style={styles.phonePrefixBox}>
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.phonePrefixText}
-                        >
-                          +91
-                        </Text>
-                      </View>
-                      <TextInput
-                        allowFontScaling={false}
-                        style={styles.phoneInput}
-                        value={phone}
-                        onChangeText={handlePhoneChange}
-                        placeholder="10-digit mobile number"
-                        placeholderTextColor={colors.placeholder}
-                        keyboardType="phone-pad"
-                        maxLength={10}
-                      />
-                      {searchingPatient ? (
-                        <ActivityIndicator
-                          size="small"
-                          color={colors.primary}
-                          style={styles.inputSpinner}
-                        />
-                      ) : phone.length > 0 ? (
-                        <TouchableOpacity
-                          style={styles.inputClearBtn}
-                          onPress={() => {
-                            setPhone('');
-                            setFoundPatient(null);
-                            setPatientName('');
-                            setPatientAge('');
-                          }}
-                        >
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.clearSearchText}
-                          >
-                            ✕
-                          </Text>
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-
-                    {/* Matched Patient Card */}
-                    {foundPatient ? (
-                      <View style={styles.matchedPatientCard}>
-                        <Image
-                          source={userProfileImg}
-                          style={styles.matchedPatientAvatar}
-                        />
-                        <View style={{ flex: 1 }}>
-                          <View style={styles.matchedHeaderRow}>
-                            <Text
-                              allowFontScaling={false}
-                              style={styles.matchedPatientName}
-                            >
-                              {foundPatient.name}
-                            </Text>
-                            <View style={styles.matchedTag}>
-                              <Text
-                                allowFontScaling={false}
-                                style={styles.matchedTagText}
-                              >
-                                Existing Patient
-                              </Text>
-                            </View>
-                          </View>
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.matchedPatientMeta}
-                          >
-                            {foundPatient.gender}
-                            {getAgeFromDob(foundPatient.dateOfBirth)
-                              ? `  •  ${getAgeFromDob(
-                                  foundPatient.dateOfBirth,
-                                )}`
-                              : ''}
-                          </Text>
-                        </View>
-                      </View>
-                    ) : (
-                      <>
-                        <Text
-                          allowFontScaling={false}
-                          style={[styles.inputLabel, { marginTop: SIZE(12) }]}
-                        >
-                          Patient Full Name{' '}
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.requiredAsterisk}
-                          >
-                            *
-                          </Text>
-                        </Text>
-                        <TextInput
-                          allowFontScaling={false}
-                          style={styles.modalInput}
-                          value={patientName}
-                          onChangeText={setPatientName}
-                          placeholder="Enter full name"
-                          placeholderTextColor={colors.placeholder}
-                        />
-
-                        <Text
-                          allowFontScaling={false}
-                          style={[styles.inputLabel, { marginTop: SIZE(12) }]}
-                        >
-                          Gender
-                        </Text>
-                        <View style={styles.genderRow}>
-                          {GENDER_OPTIONS.map(g => (
-                            <TouchableOpacity
-                              key={g}
-                              style={[
-                                styles.genderChip,
-                                patientGender === g && styles.genderChipActive,
-                              ]}
-                              onPress={() => setPatientGender(g)}
-                              activeOpacity={0.7}
-                            >
-                              <Text
-                                allowFontScaling={false}
-                                style={[
-                                  styles.genderChipText,
-                                  patientGender === g &&
-                                    styles.genderChipTextActive,
-                                ]}
-                              >
-                                {g}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-
-                        <Text
-                          allowFontScaling={false}
-                          style={[styles.inputLabel, { marginTop: SIZE(12) }]}
-                        >
-                          Age
-                        </Text>
-                        <TextInput
-                          allowFontScaling={false}
-                          style={styles.modalInput}
-                          value={patientAge}
-                          onChangeText={t =>
-                            setPatientAge(t.replace(/\D/g, '').slice(0, 3))
-                          }
-                          placeholder="Enter age (e.g. 28)"
-                          placeholderTextColor={colors.placeholder}
-                          keyboardType="numeric"
-                          maxLength={3}
-                        />
-                      </>
-                    )}
-                  </View>
-
-                  {/* 2. Doctor Assign */}
-                  <View style={styles.formCard}>
-                    <View style={styles.formCardHeader}>
-                      <View style={styles.stepNumBadge}>
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.stepNumText}
-                        >
-                          2
-                        </Text>
-                      </View>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.formCardTitle}
-                      >
-                        Assigned Doctor
-                      </Text>
-                    </View>
-
-                    {isDoctor && activeDoctor ? (
-                      <View style={styles.doctorSingleCard}>
-                        <Image
-                          source={doctorProfileImg}
-                          style={styles.doctorCardAvatar}
-                        />
-                        <View style={{ flex: 1 }}>
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.doctorCardName}
-                          >
-                            {activeDoctor.name}
-                          </Text>
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.doctorCardSpecialty}
-                          >
-                            Consultant • Current Duty
-                          </Text>
-                        </View>
-                      </View>
-                    ) : (
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.doctorScrollRow}
-                      >
-                        {clinicDoctors.map(doc => {
-                          const isSelected = selectedDoctorId === doc.id;
-                          return (
-                            <TouchableOpacity
-                              key={doc.id}
-                              style={[
-                                styles.doctorSelectCard,
-                                isSelected && styles.doctorSelectCardActive,
-                              ]}
-                              onPress={() => handleSelectDoctor(doc.id)}
-                              activeOpacity={0.7}
-                            >
-                              <Image
-                                source={doctorProfileImg}
-                                style={styles.doctorSelectAvatar}
-                              />
-                              <Text
-                                allowFontScaling={false}
-                                style={[
-                                  styles.doctorSelectName,
-                                  isSelected && styles.doctorSelectNameActive,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {doc.name}
-                              </Text>
-                              <Text
-                                allowFontScaling={false}
-                                style={[
-                                  styles.doctorSelectSpecialty,
-                                  isSelected &&
-                                    styles.doctorSelectSpecialtyActive,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {doc.specialties?.[0]?.name || 'Physician'}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </ScrollView>
-                    )}
-                  </View>
-
-                  {/* 3. Date Selection */}
-                  <View style={styles.formCard}>
-                    <View style={styles.formCardHeader}>
-                      <View style={styles.stepNumBadge}>
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.stepNumText}
-                        >
-                          3
-                        </Text>
-                      </View>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.formCardTitle}
-                      >
-                        Consultation Date
-                      </Text>
-                    </View>
-
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.dateScrollRow}
-                    >
-                      {upcomingBookingDates.map(item => {
-                        const isSelected = selectedBookingDate === item.iso;
-                        return (
-                          <TouchableOpacity
-                            key={item.iso}
-                            style={[
-                              styles.dateSelectCard,
-                              isSelected && styles.dateSelectCardActive,
-                            ]}
-                            onPress={() => handleSelectBookingDate(item.iso)}
-                            activeOpacity={0.7}
-                          >
-                            <Text
-                              allowFontScaling={false}
-                              style={[
-                                styles.dateSelectWeekday,
-                                isSelected && styles.dateSelectWeekdayActive,
-                              ]}
-                            >
-                              {item.weekday}
-                            </Text>
-                            <Text
-                              allowFontScaling={false}
-                              style={[
-                                styles.dateSelectDay,
-                                isSelected && styles.dateSelectDayActive,
-                              ]}
-                            >
-                              {item.monthDay}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
-
-                  {/* 4. Consultation Session & Tokens */}
-                  <View style={styles.formCard}>
-                    <View style={styles.formCardHeader}>
-                      <View style={styles.stepNumBadge}>
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.stepNumText}
-                        >
-                          4
-                        </Text>
-                      </View>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.formCardTitle}
-                      >
-                        Available Session
-                      </Text>
-                    </View>
-
-                    {loadingSchedules ? (
-                      <View style={styles.loadingSchedulesBox}>
-                        <ActivityIndicator
-                          size="small"
-                          color={colors.primary}
-                        />
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.loadingSchedulesText}
-                        >
-                          Checking session token availability...
-                        </Text>
-                      </View>
-                    ) : schedules.length === 0 ? (
-                      <View style={styles.noSchedulesBox}>
-                        <Text
-                          allowFontScaling={false}
-                          style={styles.noSchedulesText}
-                        >
-                          No active consultation sessions scheduled for this
-                          doctor on the selected date.
-                        </Text>
-                      </View>
-                    ) : (
-                      <View style={styles.schedulesGrid}>
-                        {schedules.map(sch => {
-                          const isSelected = selectedScheduleId === sch.id;
-                          const [h, m] = sch.stopTime.split(':').map(Number);
-                          const stop = new Date();
-                          stop.setHours(h, m, 0, 0);
-                          const isExpired =
-                            selectedBookingDate === getTodayStr() &&
-                            new Date() > stop;
-                          const hasTokens = sch.remainingTokenCount > 0;
-                          const isAvailable = hasTokens && !isExpired;
-
-                          return (
-                            <TouchableOpacity
-                              key={sch.id}
-                              style={[
-                                styles.scheduleCard,
-                                isSelected && styles.scheduleCardActive,
-                                !isAvailable && styles.scheduleCardDisabled,
-                              ]}
-                              onPress={() =>
-                                isAvailable && setSelectedScheduleId(sch.id)
-                              }
-                              disabled={!isAvailable}
-                              activeOpacity={0.7}
-                            >
-                              <View style={styles.scheduleCardTop}>
-                                <View style={styles.scheduleTimeRow}>
-                                  <ClockBlueIcon
-                                    width={SIZE(14)}
-                                    height={SIZE(14)}
-                                    stroke={
-                                      isSelected
-                                        ? colors.primary
-                                        : colors.textSecondary
-                                    }
-                                  />
-                                  <Text
-                                    allowFontScaling={false}
-                                    style={[
-                                      styles.scheduleTimeText,
-                                      isSelected &&
-                                        styles.scheduleTimeTextActive,
-                                    ]}
-                                  >
-                                    {to12h(sch.startTime)} –{' '}
-                                    {to12h(sch.stopTime)}
-                                  </Text>
-                                </View>
-
-                                <View
-                                  style={[
-                                    styles.tokenPill,
-                                    isExpired
-                                      ? styles.tokenPillFull
-                                      : sch.remainingTokenCount > 5
-                                      ? styles.tokenPillSuccess
-                                      : sch.remainingTokenCount > 0
-                                      ? styles.tokenPillWarning
-                                      : styles.tokenPillFull,
-                                  ]}
-                                >
-                                  <Text
-                                    allowFontScaling={false}
-                                    style={[
-                                      styles.tokenPillText,
-                                      isExpired
-                                        ? styles.tokenPillTextFull
-                                        : sch.remainingTokenCount > 5
-                                        ? styles.tokenPillTextSuccess
-                                        : sch.remainingTokenCount > 0
-                                        ? styles.tokenPillTextWarning
-                                        : styles.tokenPillTextFull,
-                                    ]}
-                                  >
-                                    {isExpired
-                                      ? 'Time passed'
-                                      : sch.remainingTokenCount > 0
-                                      ? `${sch.remainingTokenCount} left`
-                                      : 'Full'}
-                                  </Text>
-                                </View>
-                              </View>
-
-                              <Text
-                                allowFontScaling={false}
-                                style={styles.scheduleSubText}
-                              >
-                                Session Token Limit: {sch.tokenLimit} tokens
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    )}
-                  </View>
-                </ScrollView>
-
-                {/* Bottom Sticky Action Button */}
-                <View
-                  style={[
-                    styles.modalStickyFooter,
-                    { paddingBottom: Math.max(insets.bottom, SIZE(14)) },
-                  ]}
-                >
-                  <TouchableOpacity
+                    key={opt.value}
                     style={[
-                      styles.bookSubmitBtn,
-                      bookingLoading && styles.bookSubmitBtnDisabled,
+                      styles.statusOptionRow,
+                      isSelected && styles.statusOptionRowActive,
                     ]}
-                    onPress={handleBookAppointment}
-                    disabled={bookingLoading}
-                    activeOpacity={0.8}
+                    onPress={() => choose(opt.value)}
                   >
-                    {bookingLoading ? (
-                      <ActivityIndicator size="small" color={colors.white} />
-                    ) : (
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.bookSubmitBtnText}
-                      >
-                        Confirm & Book Appointment
-                      </Text>
+                    <Text
+                      style={[
+                        styles.statusOptionLabel,
+                        isSelected && styles.statusOptionLabelActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                    {isSelected && (
+                      <TickIcon
+                        width={SIZE(14)}
+                        height={SIZE(14)}
+                        color={colors.primary}
+                      />
                     )}
                   </TouchableOpacity>
-                </View>
-              </View>
-            )}
-          </KeyboardAvoidingView>
-        </View>
+                );
+              })}
+            </View>
+          </View>
+        </TouchableOpacity>
       </Modal>
 
+      <BookingSheet
+        visible={showBookingModal}
+        onClose={() => setShowBookingModal(false)}
+        onCreated={refreshAll}
+        onUnconfirmedSaved={refreshAll}
+      />
+
+      <UnconfirmedActionsSheet
+        booking={unconfRow}
+        freeTokens={unconfFree}
+        onClose={() => setUnconfRow(null)}
+        onChanged={msg => {
+          setUnconfRow(null);
+          Alert.alert('Done', msg);
+          refreshAll();
+        }}
+        onConfirmed={appt => {
+          setUnconfRow(null);
+          Alert.alert(
+            'Token given',
+            `Token ${String(appt.tokenNumber).padStart(2, '0')} given to ${
+              appt.patient?.name ?? 'the patient'
+            }.`,
+          );
+          refreshAll();
+        }}
+        onStale={msg => {
+          setUnconfRow(null);
+          Alert.alert('Booking changed', msg);
+          refreshAll();
+        }}
+      />
+
+      <TokenActionsSheet
+        token={menuToken}
+        onClose={() => setMenuToken(null)}
+        onChanged={refreshAll}
+        onPatched={(id, patch) =>
+          setAppointments(prev =>
+            prev.map(a =>
+              a.id === id ? ({ ...a, ...patch } as Appointment) : a,
+            ),
+          )
+        }
+        onOpenHistory={(patientId, patientName, patientPhone, patient) =>
+          navigation.navigate('PatientHistory', {
+            patientId,
+            patientName,
+            patientPhone,
+            patient,
+          })
+        }
+      />
+
       {/* Floating Action Button */}
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={handleOpenBookingModal}
-        activeOpacity={0.85}
-      >
-        <AddIconWhite width={SIZE(24)} height={SIZE(24)} />
-      </TouchableOpacity>
+      {bookingOn && (
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={() => setShowBookingModal(true)}
+          activeOpacity={0.85}
+        >
+          <AddIconWhite width={SIZE(24)} height={SIZE(24)} />
+        </TouchableOpacity>
+      )}
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
+  tagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SIZE(6),
+    marginTop: SIZE(10),
+  },
+  cancelReasonText: {
+    fontSize: SIZE(12),
+    fontFamily: fonts.medium,
+    color: colors.textSecondary,
+    marginTop: SIZE(8),
+  },
+  actionManage: {
+    backgroundColor: colors.primaryLight,
+  },
+  actionManageText: {
+    fontSize: SIZE(13),
+    fontFamily: fonts.semiBold,
+    color: colors.primary,
+  },
   safe: {
     flex: 1,
     backgroundColor: colors.pageBg,
   },
   // Header Bar
-  header: {
-    backgroundColor: colors.white,
-    paddingHorizontal: SIZE(22),
-    paddingTop: SIZE(12),
-    paddingBottom: SIZE(12),
-    borderBottomWidth: 1,
-    borderBottomColor: '#EAECF0',
-  },
-  headerTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  headerTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SIZE(8),
-  },
-  headerTitle: {
-    fontSize: SIZE(22),
-    fontFamily: fonts.bold,
-    color: colors.textPrimary,
-    letterSpacing: -0.3,
-  },
-  countBadge: {
-    backgroundColor: '#F1F4F9',
-    paddingHorizontal: SIZE(8),
-    paddingVertical: SIZE(2),
-    borderRadius: radius.full,
-  },
-  countBadgeText: {
-    fontSize: SIZE(11),
-    fontFamily: fonts.bold,
-    color: colors.textSecondary,
-  },
   fab: {
     position: 'absolute',
     bottom: SIZE(28),
@@ -2107,6 +1477,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SIZE(8),
+  },
+  dropPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SIZE(6),
+    paddingVertical: SIZE(7),
+    paddingHorizontal: SIZE(12),
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: '#EAECF0',
+    backgroundColor: colors.inputBg,
+  },
+  dropPillActive: {
+    backgroundColor: colors.primaryLight,
+    borderColor: colors.primary,
+  },
+  dropPillText: {
+    fontSize: SIZE(12),
+    fontFamily: fonts.medium,
+    color: colors.textSecondary,
+  },
+  dropPillTextActive: {
+    color: colors.primary,
+    fontFamily: fonts.semiBold,
+  },
+  dropIconBtn: {
+    width: SIZE(32),
+    height: SIZE(32),
+    borderRadius: SIZE(16),
+    borderWidth: 1,
+    borderColor: '#EAECF0',
+    backgroundColor: colors.inputBg,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   searchBox: {
     flex: 1,
@@ -2169,50 +1573,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: SIZE(16),
     gap: SIZE(8),
   },
-  filterTab: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: SIZE(6),
-    paddingHorizontal: SIZE(12),
-    borderRadius: radius.full,
-    backgroundColor: colors.inputBg,
-    borderWidth: 1,
-    borderColor: '#EAECF0',
-    gap: SIZE(6),
-  },
-  filterTabActive: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
-  },
-  filterTabText: {
-    fontSize: SIZE(12),
-    fontFamily: fonts.medium,
-    color: colors.textSecondary,
-  },
-  filterTabTextActive: {
-    color: colors.white,
-    fontFamily: fonts.bold,
-  },
-  filterTabCount: {
-    backgroundColor: '#EAECF0',
-    paddingHorizontal: SIZE(6),
-    paddingVertical: SIZE(1),
-    borderRadius: radius.full,
-  },
-  filterTabCountActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-  },
-  filterTabCountText: {
-    fontSize: SIZE(11),
-    fontFamily: fonts.bold,
-    color: colors.textSecondary,
-  },
-  filterTabCountTextActive: {
-    color: colors.white,
-  },
   // List
   listContainer: {
     padding: SIZE(16),
+    // Room under the last card so the + button never covers it
+    paddingBottom: SIZE(100),
     gap: SIZE(12),
   },
   // Appointment Card
@@ -2494,11 +1859,6 @@ const styles = StyleSheet.create({
     paddingVertical: SIZE(12),
     alignItems: 'center',
   },
-  listFooterText: {
-    fontSize: SIZE(12),
-    fontFamily: fonts.regular,
-    color: colors.textMuted,
-  },
   // Range & Status Modal Styles
   modalOverlay: {
     flex: 1,
@@ -2595,6 +1955,18 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     color: colors.textSecondary,
   },
+  rangeDialogLimit: {
+    maxHeight: '88%',
+  },
+  customDateInputsCol: {
+    gap: SIZE(12),
+  },
+  rangeDialogContent: {
+    gap: SIZE(14),
+  },
+  dialogApplyBtnDisabled: {
+    opacity: 0.5,
+  },
   dialogApplyBtn: {
     flex: 1,
     paddingVertical: SIZE(10),
@@ -2603,6 +1975,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   dialogApplyText: {
+    alignSelf: 'stretch',
+    textAlign: 'center',
     fontSize: SIZE(13),
     fontFamily: fonts.bold,
     color: colors.white,

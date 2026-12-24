@@ -3,10 +3,12 @@ import React, {
   useContext,
   useState,
   useEffect,
+  useRef,
   type FC,
   type ReactNode,
 } from 'react'
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import { AppState } from 'react-native'
 import type {
   UserContext,
   UserMedicalCenter,
@@ -15,7 +17,15 @@ import type {
   Qualification,
   SwitchContextResponse,
 } from '../services/types'
-import { getSpecialties, getMedicalSystems, getQualifications } from '../services/api'
+import {
+  getSpecialties,
+  getMedicalSystems,
+  getQualifications,
+  unregisterDeviceToken,
+  onSessionExpired,
+  refreshSessionQuietly,
+  getContexts,
+} from '../services/api'
 
 interface AuthUser {
   id: string
@@ -36,15 +46,20 @@ interface AppContextValue {
   setTokens: (access: string, refresh: string) => Promise<void>
   contexts: UserContext[]
   setContexts: (c: UserContext[]) => void
+  /** Reload the profiles from the server and update the current clinic's
+   *  details (e.g. after it was edited on the web). Returns the profiles. */
+  refreshActiveContext: () => Promise<UserContext[] | null>
   activeContext: UserContext | null
   setActiveContext: (c: UserContext) => Promise<void>
   activeDoctor: ActiveDoctor
   setActiveDoctor: (d: ActiveDoctor) => Promise<void>
-  logout: () => Promise<void>
+  logout: (opts?: { local?: boolean }) => Promise<void>
   specialties: Speciality[]
   medicalSystems: MedicalSystem[]
   qualifications: Qualification[]
   isInitialized: boolean
+  fcmToken: string | null
+  setFcmToken: (token: string | null) => void
 }
 
 const AppContext = createContext<AppContextValue>(null!)
@@ -60,6 +75,7 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const [specialties, setSpecialties] = useState<Speciality[]>([])
   const [medicalSystems, setMedicalSystems] = useState<MedicalSystem[]>([])
   const [qualifications, setQualifications] = useState<Qualification[]>([])
+  const [fcmToken, setFcmToken] = useState<string | null>(null)
 
   // Rehydrate from AsyncStorage on mount
   useEffect(() => {
@@ -139,7 +155,17 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
     }
   }
 
-  const logout = async () => {
+  const logout = async (opts?: { local?: boolean }) => {
+    // Unregister device token from backend before clearing auth state.
+    // Skipped when the session already expired: that call would only fail.
+    if (fcmToken && !opts?.local) {
+      try {
+        await unregisterDeviceToken(fcmToken)
+      } catch (e) {
+        console.warn('[logout] Failed to unregister device token:', e)
+      }
+      setFcmToken(null)
+    }
     setUser(null)
     setAccessToken(null)
     setRefreshToken(null)
@@ -160,6 +186,68 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
     ])
   }
 
+  // Fresh clinic details for the profile in use (the stored copy is from
+  // login time, so edits made on the web wouldn't show otherwise).
+  const activeRef = useRef(activeContext)
+  activeRef.current = activeContext
+  const refreshActiveContext = async (): Promise<UserContext[] | null> => {
+    try {
+      const res = await getContexts()
+      if (!res.success) return null
+      setContexts(res.data)
+      const cur = activeRef.current
+      const match = cur
+        ? res.data.find(
+            c => c.role === cur.role && c.medicalCenter?.id === cur.medicalCenter?.id,
+          )
+        : undefined
+      if (cur && match) {
+        await setActiveContext({
+          ...cur,
+          ...match,
+          medicalCenter: { ...cur.medicalCenter, ...match.medicalCenter },
+        })
+      }
+      return res.data
+    } catch {
+      return null
+    }
+  }
+  const refreshCtxRef = useRef(refreshActiveContext)
+  refreshCtxRef.current = refreshActiveContext
+
+  // The server ended the login (refresh token rejected): go to the login
+  // screen instead of leaving screens stuck on "Invalid or expired token".
+  const logoutRef = useRef(logout)
+  logoutRef.current = logout
+  useEffect(() => onSessionExpired(() => { logoutRef.current({ local: true }) }), [])
+
+  // Coming back to the app after a while: renew the session first, so the
+  // screens' first requests don't all hit an expired token at once.
+  useEffect(() => {
+    if (!accessToken) return
+    let leftAt = 0
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') {
+        if (!leftAt) leftAt = Date.now()
+        return
+      }
+      const away = leftAt ? Date.now() - leftAt : 0
+      leftAt = 0
+      if (away > 30 * 1000) refreshCtxRef.current()
+      if (away > 10 * 60 * 1000) {
+        refreshSessionQuietly().then(ok => {
+          if (!ok) return
+          AsyncStorage.multiGet(['accessToken', 'refreshToken']).then(([a, r]) => {
+            if (a[1]) setAccessToken(a[1])
+            if (r[1]) setRefreshToken(r[1])
+          })
+        })
+      }
+    })
+    return () => sub.remove()
+  }, [accessToken])
+
   return (
     <AppContext.Provider
       value={{
@@ -170,6 +258,7 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
         setTokens,
         contexts,
         setContexts,
+        refreshActiveContext,
         activeContext,
         setActiveContext,
         activeDoctor,
@@ -179,6 +268,8 @@ export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => {
         medicalSystems,
         qualifications,
         isInitialized,
+        fcmToken,
+        setFcmToken,
       }}
     >
       {children}

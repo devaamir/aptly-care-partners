@@ -20,22 +20,33 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Circle } from 'react-native-svg';
 import {
-  getDoctors,
+  getDashboard,
   getDoctorSchedule,
-  getAppointments,
   subscribeQueue,
   updateAppointmentStatus,
   pauseSchedule,
   cancelSchedulePause,
+  openQueueSession,
+  closeQueueSession,
 } from '../../services/api';
 import type {
   QueueSSEData,
   QueueAppointment,
   DoctorSchedule,
+  DoctorScheduleSession,
+  QueueScreenState,
 } from '../../services/types';
 import { useAppContext } from '../../context/AppContext';
-import Badge, { tokenStatusVariant } from '../../components/Badge';
+import { useFeatures } from '../../context/FeaturesContext';
+import { parseApiError } from '../../services/errors';
+import TokenActionsSheet from '../../components/tokens/TokenActionsSheet';
+import UnconfirmedQueueBar from '../../components/unconfirmed/UnconfirmedQueueBar';
+import type { TokenRef } from '../../components/tokens/types';
+import { Pill, StatusBarFill } from '../../components/ui';
+import { AppHeader } from '../../components/AppHeader';
+import { linkId, paymentBadge } from '../../utils/format';
 import { colors, typography, spacing, radius, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import {
@@ -43,70 +54,66 @@ import {
   ScheduledPauseIcon,
   RightArrowIcon,
   SkipIcon,
+  QueueManagementIcon,
+  CalendarIcon,
+  PatientsIcon,
+  ArrowDownIcon,
 } from '../../assets/icons';
 
 const defaultDoctorAvatar = require('../../assets/images/doctor-profile.png');
+const defaultPatientAvatar = require('../../assets/images/user-profile.png');
 
-const AVATAR_COLORS = [
-  { bg: '#E8F0FE', text: '#4285F4' },
-  { bg: '#E6F4EA', text: '#34A853' },
-  { bg: '#FEF3E8', text: '#F57C00' },
-  { bg: '#F3E8FE', text: '#9334EA' },
-  { bg: '#E8F9FE', text: '#0288D1' },
-  { bg: '#FCE8E8', text: '#E53935' },
-];
-
-const getInitials = (name: string) => {
-  const parts = name.trim().split(' ').filter(Boolean);
-  if (parts.length === 0) return 'P';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-};
-
-const getAvatarColor = (name: string) => {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash += name.charCodeAt(i);
-  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
-};
-
+// Same labels and palette as the web queue table's status badges (the raw status).
 const getStatusConfig = (status: string) => {
   switch (status) {
     case 'done':
-      return {
-        label: 'Completed',
-        dotColor: '#16A34A',
-        textColor: '#16A34A',
-        solid: false,
-      };
+      return { label: 'done', bg: '#ECFDF3', text: '#027A48', dot: '#12B76A' };
     case 'ongoing':
       return {
-        label: 'Current',
-        dotColor: colors.primary,
-        textColor: colors.primary,
-        solid: true,
+        label: 'ongoing',
+        bg: '#EFF8FF',
+        text: '#175CD3',
+        dot: '#2E90FA',
       };
     case 'skipped':
       return {
-        label: 'Skipped',
-        dotColor: '#F59E0B',
-        textColor: '#D97706',
-        solid: false,
+        label: 'skipped',
+        bg: '#FFFAEB',
+        text: '#B54708',
+        dot: '#F79009',
       };
     case 'cancelled':
       return {
-        label: 'Cancelled',
-        dotColor: '#EF4444',
-        textColor: '#DC2626',
-        solid: false,
+        label: 'cancelled',
+        bg: '#FEF3F2',
+        text: '#B42318',
+        dot: '#F04438',
       };
     default:
       return {
-        label: 'Waiting',
-        dotColor: '#94A3B8',
-        textColor: '#64748B',
-        solid: false,
+        label: 'pending',
+        bg: '#F8F9FB',
+        text: '#636A79',
+        dot: '#98A2B3',
       };
   }
+};
+
+// Estimated call time = now + (patients still waiting ahead × avg consult time).
+const getEstimatedTime = (list: QueueAppointment[], index: number): string => {
+  const ahead = list
+    .slice(0, index)
+    .filter(
+      a => a.tokenStatus === 'pending' || a.tokenStatus === 'ongoing',
+    ).length;
+  const mins = list[index]?.doctor?.estimateConsultationTime || 5;
+  const d = new Date(Date.now() + ahead * mins * 60000);
+  return formatTo12h(
+    `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(
+      2,
+      '0',
+    )}`,
+  );
 };
 
 interface QueueDoctor {
@@ -140,6 +147,32 @@ const formatTo12h = (timeStr?: string) => {
   }
 };
 
+const formatClockTime = (iso?: string | null) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return formatTo12h(
+    `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(
+      2,
+      '0',
+    )}`,
+  );
+};
+
+// "2h 15m" / "45m" (same as web)
+const formatDuration = (ms: number) => {
+  const mins = Math.max(0, Math.floor(ms / 60000));
+  const h = Math.floor(mins / 60);
+  return h > 0 ? `${h}h ${mins % 60}m` : `${mins}m`;
+};
+
+const getApiErrorMessage = (err: unknown): string | undefined =>
+  (err as { response?: { data?: { message?: string } } })?.response?.data
+    ?.message;
+
+const getApiErrorStatus = (err: unknown): number | undefined =>
+  (err as { response?: { status?: number } })?.response?.status;
+
 const formatPatientSubtitle = (patient?: {
   gender?: string;
   dateOfBirth?: string;
@@ -171,6 +204,11 @@ const formatPatientSubtitle = (patient?: {
 
 const QueueScreen: React.FC = () => {
   const { activeContext, activeDoctor } = useAppContext();
+  const { isOn } = useFeatures();
+  const paymentsOn = isOn('payments');
+  const skipOn = isOn('queue.skip');
+  const instantPauseOn = isOn('queue.instantPause');
+  const scheduledPauseOn = isOn('queue.scheduledPause');
   const isDoctor = activeContext?.role?.toLowerCase() === 'doctor';
   const medicalCenterId = activeContext?.medicalCenter?.id;
 
@@ -187,6 +225,7 @@ const QueueScreen: React.FC = () => {
 
   // Queue state
   const [queueData, setQueueData] = useState<QueueSSEData>({
+    session: null,
     appointments: [],
     activePauses: [],
   });
@@ -194,6 +233,15 @@ const QueueScreen: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [connected, setConnected] = useState(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+
+  // Queue session state. `sseScheduleId` records which schedule has received
+  // at least one SSE message, so we don't flash "Start Session" before the
+  // server has told us the real session state.
+  const [sseScheduleId, setSseScheduleId] = useState<string | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(false);
+
+  // Per-patient "⋯" action sheet
+  const [menuToken, setMenuToken] = useState<TokenRef | null>(null);
 
   // Pause modal state
   const [showPauseModal, setShowPauseModal] = useState(false);
@@ -221,15 +269,20 @@ const QueueScreen: React.FC = () => {
       return;
     }
 
+    // Like the web: only doctors with a session today who are not on leave
+    // (today's doctors come from the dashboard data).
     setLoadingDoctors(true);
-    getDoctors(medicalCenterId)
+    getDashboard(medicalCenterId)
       .then(res => {
-        if (res.success && res.data && res.data.length > 0) {
-          const mapped: QueueDoctor[] = res.data.map(d => ({
+        const today = (res.success ? res.data.todayDoctors : []).filter(
+          d => !d.isOnLeave && d.schedules.length > 0,
+        );
+        if (today.length > 0) {
+          const mapped: QueueDoctor[] = today.map(d => ({
             id: d.id,
             name: d.name,
             profilePicture: d.profilePicture ?? null,
-            specialties: d.specialties?.map(s => s.name) || [],
+            specialties: d.specialties?.map(sp => sp.name) || [],
           }));
           setDoctors(mapped);
           setSelectedDoctorId(mapped[0].id);
@@ -296,59 +349,19 @@ const QueueScreen: React.FC = () => {
     }
   }, [selectedDoctorId, fetchSchedules]);
 
-  // 3. Fetch initial queue appointments via REST API (fail-safe)
-  const fetchQueueAppointments = useCallback(
-    async (scheduleId: string, docId: string) => {
-      const today = getTodayDateStr();
-      try {
-        const res = await getAppointments(1, 100);
-        if (res.success && Array.isArray(res.data)) {
-          const filtered = res.data.filter(a => {
-            const isDoc = a.doctor?.id === docId;
-            const isSched = !scheduleId || a.schedule?.id === scheduleId;
-            const aptDate = a.appointmentDate
-              ? a.appointmentDate.split('T')[0]
-              : '';
-            const isToday = !aptDate || aptDate === today;
-            return isDoc && isSched && isToday;
-          });
+  // 3. Live queue. The SSE stream sends the full appointment list for the
+  // schedule as soon as it connects, then pushes every change, so no separate
+  // REST fetch is needed. To get a fresh snapshot (pull-to-refresh, failed
+  // action) we reconnect the stream.
+  const [reconnectKey, setReconnectKey] = useState(0);
+  const reconnectQueue = useCallback(() => setReconnectKey(k => k + 1), []);
+  const lastSubscribedScheduleRef = useRef<string | null>(null);
 
-          const mapped: QueueAppointment[] = filtered
-            .map(a => ({
-              id: a.id,
-              tokenNumber: a.tokenNumber,
-              tokenStatus: a.tokenStatus,
-              createdAt: a.appointmentDate || new Date().toISOString(),
-              updatedAt: a.appointmentDate || new Date().toISOString(),
-              patient: {
-                name: a.patient?.name || 'Unknown Patient',
-                phoneNumber: a.patient?.phoneNumber || '',
-                gender: a.patient?.gender || '',
-                dateOfBirth: a.patient?.dateOfBirth || '',
-              },
-              doctor: {
-                estimateConsultationTime:
-                  a.doctor?.estimateConsultationTime || 10,
-              },
-            }))
-            .sort((a, b) => a.tokenNumber - b.tokenNumber);
-
-          setQueueData(prev => ({
-            ...prev,
-            appointments: mapped,
-          }));
-        }
-      } catch {
-        // Retain existing data gracefully
-      }
-    },
-    [],
-  );
-
-  // 4. Subscribe SSE & fetch REST data for active schedule
+  // 4. Subscribe to the live queue for the active schedule
   useEffect(() => {
     if (!selectedSchedule || !currentDoctor) {
-      setQueueData({ appointments: [], activePauses: [] });
+      lastSubscribedScheduleRef.current = null;
+      setQueueData({ session: null, appointments: [], activePauses: [] });
       setConnected(false);
       return;
     }
@@ -360,13 +373,17 @@ const QueueScreen: React.FC = () => {
       sseRef.current = null;
     }
 
-    setConnected(false);
-    setLoadingQueue(true);
-
-    // Initial REST load
-    fetchQueueAppointments(selectedSchedule.id, currentDoctor.id).finally(() =>
-      setLoadingQueue(false),
-    );
+    // A reconnect for the same schedule keeps what's on screen until the new
+    // snapshot arrives; switching schedule clears it.
+    const isReconnect =
+      lastSubscribedScheduleRef.current === selectedSchedule.id;
+    lastSubscribedScheduleRef.current = selectedSchedule.id;
+    if (!isReconnect) {
+      setConnected(false);
+      setSseScheduleId(null);
+      setQueueData({ session: null, appointments: [], activePauses: [] });
+      setLoadingQueue(true);
+    }
 
     // Subscribe SSE
     subscribeQueue(
@@ -378,14 +395,17 @@ const QueueScreen: React.FC = () => {
           );
           setQueueData({
             ...data,
+            session: data.session ?? null,
             appointments: sortedAppointments,
           });
+          setSseScheduleId(selectedSchedule.id);
           setConnected(true);
           setLoadingQueue(false);
         }
       },
       () => {
         setConnected(false);
+        setLoadingQueue(false);
       },
     )
       .then(es => {
@@ -393,6 +413,7 @@ const QueueScreen: React.FC = () => {
       })
       .catch(() => {
         setConnected(false);
+        setLoadingQueue(false);
       });
 
     return () => {
@@ -403,7 +424,7 @@ const QueueScreen: React.FC = () => {
         sseRef.current = null;
       }
     };
-  }, [selectedSchedule?.id, currentDoctor?.id, fetchQueueAppointments]);
+  }, [selectedSchedule?.id, currentDoctor?.id, reconnectKey]);
 
   // Pull to refresh
   const onRefresh = useCallback(async () => {
@@ -411,17 +432,9 @@ const QueueScreen: React.FC = () => {
     if (selectedDoctorId) {
       await fetchSchedules(selectedDoctorId);
     }
-    if (selectedSchedule && currentDoctor) {
-      await fetchQueueAppointments(selectedSchedule.id, currentDoctor.id);
-    }
+    reconnectQueue();
     setRefreshing(false);
-  }, [
-    selectedDoctorId,
-    fetchSchedules,
-    selectedSchedule,
-    currentDoctor,
-    fetchQueueAppointments,
-  ]);
+  }, [selectedDoctorId, fetchSchedules, reconnectQueue]);
 
   // Status updates
   const handleStatusUpdate = async (
@@ -439,29 +452,13 @@ const QueueScreen: React.FC = () => {
 
     try {
       await updateAppointmentStatus(id, status);
-    } catch {
-      if (selectedSchedule && currentDoctor) {
-        fetchQueueAppointments(selectedSchedule.id, currentDoctor.id);
-      }
+    } catch (err) {
+      // Undo the optimistic update by pulling a fresh snapshot
+      reconnectQueue();
+      Alert.alert('Could not update token', parseApiError(err).message);
     } finally {
       setActionLoading(null);
     }
-  };
-
-  // Confirmation to cancel appointment
-  const handleCancelConfirm = (id: string, tokenNumber: number) => {
-    Alert.alert(
-      'Cancel Token',
-      `Are you sure you want to cancel token #${tokenNumber}?`,
-      [
-        { text: 'No, Keep', style: 'cancel' },
-        {
-          text: 'Yes, Cancel',
-          style: 'destructive',
-          onPress: () => handleStatusUpdate(id, 'cancelled'),
-        },
-      ],
-    );
   };
 
   // Next Token quick action
@@ -480,10 +477,10 @@ const QueueScreen: React.FC = () => {
         if (nextPending) {
           await updateAppointmentStatus(nextPending.id, 'ongoing');
         }
-        if (selectedSchedule && currentDoctor) {
-          fetchQueueAppointments(selectedSchedule.id, currentDoctor.id);
-        }
-      } catch {
+        // The live stream pushes the updated queue
+      } catch (err) {
+        reconnectQueue();
+        Alert.alert('Could not update token', parseApiError(err).message);
       } finally {
         setActionLoading(null);
       }
@@ -513,8 +510,8 @@ const QueueScreen: React.FC = () => {
       }
       setShowPauseModal(false);
       setCustomStopTime('');
-    } catch {
-      Alert.alert('Error', 'Failed to pause schedule. Please try again.');
+    } catch (err) {
+      Alert.alert('Could not pause', parseApiError(err).message);
     } finally {
       setPauseSubmitting(false);
     }
@@ -536,9 +533,70 @@ const QueueScreen: React.FC = () => {
         ...prev,
         activePauses: prev.activePauses.filter(p => p.id !== pauseId),
       }));
-    } catch {
-      Alert.alert('Error', 'Failed to resume schedule.');
+    } catch (err) {
+      Alert.alert('Could not resume', parseApiError(err).message);
     }
+  };
+
+  // ─── Queue session (Start / Close / Reopen) ──────────────────────────────────
+  const applySession = (session: DoctorScheduleSession | undefined) => {
+    if (session) setQueueData(prev => ({ ...prev, session }));
+  };
+
+  const handleOpenSession = async () => {
+    if (!selectedSchedule || sessionLoading) return;
+    setSessionLoading(true);
+    try {
+      const res = await openQueueSession(selectedSchedule.id);
+      // SSE also pushes the new state; applying the response avoids a lag.
+      applySession(res?.data);
+    } catch (err) {
+      const status = getApiErrorStatus(err);
+      Alert.alert(
+        'Unable to start session',
+        getApiErrorMessage(err) ??
+          (status === 409
+            ? "Today's session can't be started right now. Pull down to refresh."
+            : 'Something went wrong. Please try again.'),
+      );
+    } finally {
+      setSessionLoading(false);
+    }
+  };
+
+  const handleCloseSession = async () => {
+    if (!selectedSchedule || sessionLoading) return;
+    setSessionLoading(true);
+    try {
+      const res = await closeQueueSession(selectedSchedule.id);
+      applySession(res?.data);
+    } catch (err) {
+      const status = getApiErrorStatus(err);
+      Alert.alert(
+        'Unable to end session',
+        status === 404
+          ? 'No active session to end.'
+          : getApiErrorMessage(err) ??
+              'Something went wrong. Please try again.',
+      );
+    } finally {
+      setSessionLoading(false);
+    }
+  };
+
+  const confirmCloseSession = () => {
+    Alert.alert(
+      'End Session',
+      "Are you sure you want to end today's session? No new patients will be able to join the queue until it is reopened.",
+      [
+        { text: 'Close', style: 'cancel' },
+        {
+          text: 'End Session',
+          style: 'destructive',
+          onPress: handleCloseSession,
+        },
+      ],
+    );
   };
 
   // Filtered Appointments sorted by tokenNumber ascending (First on top)
@@ -559,11 +617,71 @@ const QueueScreen: React.FC = () => {
   const activePauses = queueData.activePauses || [];
   const isPaused = activePauses.length > 0;
 
+  const sessionData = queueData.session ?? null;
+  const queueState: QueueScreenState | null =
+    !selectedSchedule || sseScheduleId !== selectedSchedule.id
+      ? null
+      : sessionData === null
+      ? 'NOT_STARTED'
+      : sessionData.status === 'open'
+      ? 'OPEN'
+      : 'CLOSED';
+  const isSessionOpen = queueState === 'OPEN';
+  const [statsOpen, setStatsOpen] = useState(false);
+  const completedCount = queueData.appointments.filter(
+    a => a.tokenStatus === 'done',
+  ).length;
+
+  // "Session" line (same as web): ticks every 30 s while the session is open
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (queueState !== 'OPEN') return;
+    setNowMs(Date.now());
+    const t = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, [queueState]);
+  // Same as web: the doctor's consult time from the queue data (10 until it arrives)
+  const avgInterval =
+    queueData.appointments[0]?.doctor?.estimateConsultationTime || 10;
+  const openedAt = sessionData?.openedAt;
+  const closedAt = sessionData?.closedAt;
+  const sessionDuration = !openedAt
+    ? null
+    : queueState === 'OPEN'
+    ? formatDuration(nowMs - Date.parse(openedAt))
+    : queueState === 'CLOSED' && closedAt
+    ? formatDuration(Date.parse(closedAt) - Date.parse(openedAt))
+    : null;
+  const sessionTimeText = !openedAt
+    ? null
+    : queueState === 'OPEN'
+    ? `Started ${formatClockTime(openedAt)} · ${formatDuration(
+        nowMs - Date.parse(openedAt),
+      )}`
+    : queueState === 'CLOSED' && closedAt
+    ? `${formatClockTime(openedAt)} – ${formatClockTime(
+        closedAt,
+      )} · ${formatDuration(Date.parse(closedAt) - Date.parse(openedAt))}`
+    : null;
+  const canControlQueue = isSessionOpen && !isPaused;
+  const allConsulted =
+    queueData.appointments.length > 0 &&
+    queueData.appointments.every(a =>
+      ['done', 'cancelled', 'skipped'].includes(a.tokenStatus),
+    );
+
   const displayList = useMemo(
     () =>
       [...queueData.appointments].sort((a, b) => a.tokenNumber - b.tokenNumber),
     [queueData.appointments],
   );
+
+  const toTokenRef = (a: QueueAppointment): TokenRef => ({
+    ...a,
+    appointmentDate: a.appointmentDate ?? getTodayDateStr(),
+    doctorId: a.doctor?.id ?? currentDoctor?.id,
+    doctorName: currentDoctor?.name,
+  });
 
   // RENDER: Loading Doctors
   if (loadingDoctors) {
@@ -584,33 +702,43 @@ const QueueScreen: React.FC = () => {
     return (
       <SafeAreaView style={styles.safe}>
         <View style={styles.centered}>
-          <Text allowFontScaling={false} style={styles.emptyIcon}>
-            🩺
-          </Text>
+          <View style={styles.emptyCircle}>
+            <PatientsIcon
+              width={SIZE(34)}
+              height={SIZE(34)}
+              color={colors.primary}
+              stroke={colors.primary}
+            />
+          </View>
           <Text allowFontScaling={false} style={styles.emptyTitle}>
-            No Doctors Available
+            No Doctors Today
           </Text>
           <Text allowFontScaling={false} style={styles.emptySubtitle}>
-            No active doctors registered for this medical center.
+            No doctor has a session today, or they are all on leave.
           </Text>
         </View>
       </SafeAreaView>
     );
   }
 
-  const renderQueueItem = ({ item }: { item: QueueAppointment }) => {
+  const renderQueueItem = ({
+    item,
+    index,
+  }: {
+    item: QueueAppointment;
+    index: number;
+  }) => {
     const isOngoing = item.tokenStatus === 'ongoing';
     const isSkipped = item.tokenStatus === 'skipped';
     const isCancelled = item.tokenStatus === 'cancelled';
     const isPending = item.tokenStatus === 'pending';
+    const isBusy = actionLoading === item.id;
 
-    const initials = getInitials(item.patient.name);
-    const avatarColor = getAvatarColor(item.patient.name);
-    const tokenStr = String(item.tokenNumber).padStart(2, '0');
     const statusCfg = getStatusConfig(item.tokenStatus);
-    const apptTime = item.createdAt
-      ? formatTo12h(item.createdAt.slice(11, 16))
-      : '—';
+    // Every token gets a "⋯" menu: status changes while the session is open,
+    // plus payment, follow-up, edit patient and history when those are on.
+    const isFollowUp = !!linkId(item.followUpOf);
+    const payBadge = paymentsOn ? paymentBadge(item) : null;
 
     return (
       <View
@@ -620,8 +748,8 @@ const QueueScreen: React.FC = () => {
           isCancelled && styles.queueCardCancelled,
         ]}
       >
-        {/* Left: token number + time */}
-        <View style={styles.tokenCol}>
+        <View style={styles.queueCardTop}>
+          {/* Token */}
           <View style={[styles.tokenBox, isOngoing && styles.tokenBoxCurrent]}>
             <Text
               allowFontScaling={false}
@@ -630,183 +758,533 @@ const QueueScreen: React.FC = () => {
                 isOngoing && styles.tokenNumTextCurrent,
               ]}
             >
-              {tokenStr}
+              {String(item.tokenNumber).padStart(2, '0')}
             </Text>
           </View>
-          <Text allowFontScaling={false} style={styles.tokenTime}>
-            {apptTime}
-          </Text>
-        </View>
 
-        {/* Initials avatar */}
-        <View
-          style={[styles.initialsCircle, { backgroundColor: avatarColor.bg }]}
-        >
-          <Text
-            allowFontScaling={false}
-            style={[styles.initialsText, { color: avatarColor.text }]}
-          >
-            {initials}
-          </Text>
-        </View>
+          {/* Avatar */}
+          {/* Same plain patient photo as the web (no coloured initials) */}
+          <Image source={defaultPatientAvatar} style={styles.patientAvatar} />
 
-        {/* Patient name + phone */}
-        <View style={styles.queueInfo}>
-          <Text
-            allowFontScaling={false}
-            style={[
-              styles.queuePatient,
-              isCancelled && styles.queuePatientCancelled,
-            ]}
-            numberOfLines={1}
-          >
-            {item.patient.name}
-          </Text>
-          <Text
-            allowFontScaling={false}
-            style={styles.queuePhone}
-            numberOfLines={1}
-          >
-            {item.patient.phoneNumber || '—'}
-          </Text>
-        </View>
-
-        {/* Status + actions */}
-        <View style={styles.queueActionsCol}>
-          <View style={styles.statusRow}>
-            <View
+          {/* Name + phone / est. time */}
+          <View style={styles.queueInfo}>
+            <Text
+              allowFontScaling={false}
               style={[
-                styles.statusDot,
-                { backgroundColor: statusCfg.dotColor },
-                statusCfg.solid && styles.statusDotSolid,
+                styles.queuePatient,
+                isCancelled && styles.queuePatientCancelled,
               ]}
+              numberOfLines={1}
+            >
+              {item.patient.name}
+            </Text>
+            <Text
+              allowFontScaling={false}
+              style={styles.queueMeta}
+              numberOfLines={1}
+            >
+              {item.patient.phoneNumber || '—'}
+              {isPending
+                ? `  ·  Est. ${getEstimatedTime(displayList, index)}`
+                : ''}
+            </Text>
+          </View>
+
+          {/* Status badge */}
+          <View style={[styles.statusBadge, { backgroundColor: statusCfg.bg }]}>
+            <View
+              style={[styles.statusDot, { backgroundColor: statusCfg.dot }]}
             />
             <Text
               allowFontScaling={false}
-              style={[styles.statusText, { color: statusCfg.textColor }]}
+              style={[styles.statusText, { color: statusCfg.text }]}
             >
               {statusCfg.label}
             </Text>
           </View>
 
-          {isPending && (
-            <View style={styles.actionsRow}>
-              <TouchableOpacity
-                style={styles.miniBtn}
-                onPress={() => handleStatusUpdate(item.id, 'ongoing')}
-                disabled={actionLoading === item.id}
-                activeOpacity={0.8}
-              >
-                <Text allowFontScaling={false} style={styles.miniBtnText}>
-                  Start
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.miniBtn, styles.miniBtnSkip]}
-                onPress={() => handleStatusUpdate(item.id, 'skipped')}
-                disabled={actionLoading === item.id}
-                activeOpacity={0.8}
-              >
-                <Text
-                  allowFontScaling={false}
-                  style={[styles.miniBtnText, { color: colors.warning }]}
-                >
-                  Skip
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.miniBtn, styles.miniBtnCancel]}
-                onPress={() => handleCancelConfirm(item.id, item.tokenNumber)}
-                disabled={actionLoading === item.id}
-                activeOpacity={0.8}
-              >
-                <Text
-                  allowFontScaling={false}
-                  style={[styles.miniBtnText, { color: colors.danger }]}
-                >
-                  ✕
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
+          <TouchableOpacity
+            style={styles.dotsBtn}
+            onPress={() => setMenuToken(toTokenRef(item))}
+            disabled={isBusy}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            activeOpacity={0.7}
+          >
+            {isBusy ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Svg width={SIZE(18)} height={SIZE(18)} viewBox="0 0 24 24">
+                <Circle cx={12} cy={5} r={1.8} fill={colors.textMuted} />
+                <Circle cx={12} cy={12} r={1.8} fill={colors.textMuted} />
+                <Circle cx={12} cy={19} r={1.8} fill={colors.textMuted} />
+              </Svg>
+            )}
+          </TouchableOpacity>
+        </View>
 
-          {isOngoing && (
+        {(payBadge || isFollowUp) && (
+          <View style={styles.tagRow}>
+            {payBadge && <Pill {...payBadge} />}
+            {isFollowUp && (
+              <Pill label="Follow-up" bg="#F4F3FF" text="#5925DC" />
+            )}
+          </View>
+        )}
+
+        {/* Skipped tokens can be called back in (same as web "Consult") */}
+        {isSessionOpen && isSkipped && (
+          <View style={styles.queueCardActions}>
             <TouchableOpacity
-              style={[styles.miniBtn, styles.miniBtnDone]}
-              onPress={() => handleStatusUpdate(item.id, 'done')}
-              disabled={actionLoading === item.id}
+              style={[styles.rowBtn, styles.rowBtnPrimary]}
+              onPress={() => handleStatusUpdate(item.id, 'ongoing')}
+              disabled={isBusy}
               activeOpacity={0.8}
             >
               <Text
                 allowFontScaling={false}
-                style={[styles.miniBtnText, { color: colors.white }]}
+                style={[styles.rowBtnText, styles.rowBtnTextPrimary]}
               >
-                Done ✓
+                Consult
               </Text>
             </TouchableOpacity>
-          )}
-
-          {isSkipped && (
-            <View style={styles.actionsRow}>
-              <TouchableOpacity
-                style={styles.miniBtn}
-                onPress={() => handleStatusUpdate(item.id, 'ongoing')}
-                disabled={actionLoading === item.id}
-                activeOpacity={0.8}
-              >
-                <Text allowFontScaling={false} style={styles.miniBtnText}>
-                  Resume
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.miniBtn, styles.miniBtnCancel]}
-                onPress={() => handleCancelConfirm(item.id, item.tokenNumber)}
-                disabled={actionLoading === item.id}
-                activeOpacity={0.8}
-              >
-                <Text
-                  allowFontScaling={false}
-                  style={[styles.miniBtnText, { color: colors.danger }]}
-                >
-                  ✕
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {isCancelled && (
-            <TouchableOpacity
-              style={[styles.miniBtn, styles.miniBtnReopen]}
-              onPress={() => handleStatusUpdate(item.id, 'pending')}
-              disabled={actionLoading === item.id}
-              activeOpacity={0.8}
-            >
-              <Text allowFontScaling={false} style={styles.miniBtnReopenText}>
-                Reopen
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {actionLoading === item.id && (
-            <ActivityIndicator
-              size="small"
-              color={colors.primary}
-              style={{ marginTop: SIZE(4) }}
-            />
-          )}
-        </View>
+          </View>
+        )}
       </View>
     );
   };
 
+  const queueHeader = (
+    <View style={styles.headerStack}>
+      {/* 5. Hero Card */}
+      {currentDoctor && (
+        <View style={styles.heroCard}>
+          {/* Doctor row: tap to show the session details */}
+          <TouchableOpacity
+            style={styles.heroTop}
+            onPress={() => setStatsOpen(o => !o)}
+            disabled={!selectedSchedule}
+            activeOpacity={0.7}
+            accessibilityLabel={
+              statsOpen ? 'Hide session details' : 'Show session details'
+            }
+          >
+            <Image
+              source={
+                currentDoctor.profilePicture
+                  ? { uri: currentDoctor.profilePicture }
+                  : defaultDoctorAvatar
+              }
+              style={styles.heroAvatar}
+            />
+            <View style={styles.heroDoctorInfo}>
+              <View style={styles.heroDoctorNameRow}>
+                <Text
+                  allowFontScaling={false}
+                  style={styles.heroDoctorName}
+                  numberOfLines={1}
+                >
+                  {currentDoctor.name}
+                </Text>
+                {queueState === 'OPEN' && (
+                  <View style={styles.liveBadge}>
+                    <View style={styles.liveDotGreen} />
+                    <Text allowFontScaling={false} style={styles.liveBadgeText}>
+                      Live
+                    </Text>
+                  </View>
+                )}
+                {queueState === 'CLOSED' && (
+                  <View style={[styles.liveBadge, styles.closedBadge]}>
+                    <View style={[styles.liveDotGreen, styles.closedDot]} />
+                    <Text
+                      allowFontScaling={false}
+                      style={[styles.liveBadgeText, styles.closedBadgeText]}
+                    >
+                      Session ended
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                allowFontScaling={false}
+                style={styles.heroDoctorSpecialty}
+                numberOfLines={1}
+              >
+                {currentDoctor.specialties &&
+                currentDoctor.specialties.length > 0
+                  ? currentDoctor.specialties.join(', ')
+                  : 'Physician'}
+              </Text>
+            </View>
+            {selectedSchedule && (
+              <View style={styles.heroRight}>
+                {/* How long the session has been running (or ran) */}
+                {sessionDuration || (queueState === 'CLOSED' && closedAt) ? (
+                  <View style={styles.heroDuration}>
+                    {sessionDuration ? (
+                      <>
+                        <Text
+                          allowFontScaling={false}
+                          style={styles.heroDurationValue}
+                        >
+                          {sessionDuration}
+                        </Text>
+                        <Text
+                          allowFontScaling={false}
+                          style={styles.heroDurationLabel}
+                        >
+                          {queueState === 'OPEN' ? 'consulting' : 'consulted'}
+                        </Text>
+                      </>
+                    ) : null}
+                    {/* Closed sessions: when it was closed, under the time */}
+                    {queueState === 'CLOSED' && closedAt ? (
+                      <Text
+                        allowFontScaling={false}
+                        style={styles.heroDurationLabel}
+                      >
+                        Closed {formatClockTime(closedAt)}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+                <ArrowDownIcon
+                  width={SIZE(16)}
+                  height={SIZE(16)}
+                  color={colors.textSecondary}
+                  style={statsOpen ? styles.qCaretOpen : undefined}
+                />
+              </View>
+            )}
+          </TouchableOpacity>
+
+          {/* Stats (same as the web queue header) */}
+          {selectedSchedule && statsOpen && (
+            <View style={styles.qStats}>
+              {[
+                ...(sessionTimeText
+                  ? [
+                      {
+                        key: 'session',
+                        label: sessionData?.opener?.name
+                          ? `Session · by ${sessionData.opener.name}`
+                          : 'Session',
+                        value: sessionTimeText,
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'work',
+                  label: 'Working Time',
+                  value: `${formatTo12h(
+                    selectedSchedule.startTime,
+                  ).toLowerCase()} to ${formatTo12h(
+                    selectedSchedule.stopTime,
+                  ).toLowerCase()}`,
+                },
+                {
+                  key: 'total',
+                  label: 'Total Patient',
+                  value: String(queueData.appointments.length),
+                },
+                {
+                  key: 'done',
+                  label: 'Completed Patient',
+                  value: String(completedCount),
+                },
+                {
+                  key: 'avg',
+                  label: 'Average Interval',
+                  value: `${avgInterval} minutes`,
+                },
+              ].map((st, i, all) => {
+                // Lines only between cells: a top line from the second row, a middle line on the left column
+                const off = all[0].key === 'session' ? 1 : 0;
+                const pos = i - off;
+                return (
+                  <View
+                    key={st.key}
+                    style={[
+                      styles.qStat,
+                      st.key === 'session'
+                        ? styles.qStatWide
+                        : pos % 2 === 0 && styles.qStatLeft,
+                    ]}
+                  >
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.qStatLabel}
+                      numberOfLines={1}
+                    >
+                      {st.label}
+                    </Text>
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.qStatValue}
+                      numberOfLines={1}
+                    >
+                      {st.value}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+
+          {/* Action buttons row */}
+          {selectedSchedule && queueState === null && (
+            <View style={styles.sessionConnecting}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text
+                allowFontScaling={false}
+                style={styles.sessionConnectingText}
+              >
+                Connecting to live queue...
+              </Text>
+            </View>
+          )}
+
+          {selectedSchedule && queueState === 'NOT_STARTED' && (
+            <TouchableOpacity
+              style={[styles.nextTokenBtn, styles.sessionPrimaryBtn]}
+              onPress={handleOpenSession}
+              disabled={sessionLoading}
+              activeOpacity={0.85}
+            >
+              {sessionLoading ? (
+                <ActivityIndicator size="small" color={colors.white} />
+              ) : (
+                <Text allowFontScaling={false} style={styles.nextTokenText}>
+                  Start Session
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
+
+          {selectedSchedule && queueState === 'CLOSED' && (
+            <TouchableOpacity
+              style={[styles.nextTokenBtn, styles.sessionPrimaryBtn]}
+              onPress={handleOpenSession}
+              disabled={sessionLoading}
+              activeOpacity={0.85}
+            >
+              {sessionLoading ? (
+                <ActivityIndicator size="small" color={colors.white} />
+              ) : (
+                <Text allowFontScaling={false} style={styles.nextTokenText}>
+                  Reopen Session
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
+
+          {selectedSchedule && queueState === 'OPEN' && (
+            <>
+              <View style={styles.heroBtnsRow}>
+                {instantPauseOn && (
+                  <TouchableOpacity
+                    style={[
+                      styles.heroPill,
+                      isPaused && styles.heroPillActive,
+                      !canControlQueue && styles.heroPillDisabled,
+                    ]}
+                    onPress={() => handleQuickPause(15)}
+                    disabled={!canControlQueue}
+                    activeOpacity={0.8}
+                  >
+                    <InstantPauseIcon
+                      width={SIZE(14)}
+                      height={SIZE(14)}
+                      stroke={isPaused ? colors.white : '#494F5A'}
+                      color={isPaused ? colors.white : '#494F5A'}
+                    />
+                    <Text
+                      allowFontScaling={false}
+                      style={[
+                        styles.heroPillText,
+                        isPaused && styles.heroPillTextActive,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      Instant Pause
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                {scheduledPauseOn && (
+                  <TouchableOpacity
+                    style={[
+                      styles.heroPill,
+                      !canControlQueue && styles.heroPillDisabled,
+                    ]}
+                    onPress={() => setShowPauseModal(true)}
+                    disabled={!canControlQueue}
+                    activeOpacity={0.8}
+                  >
+                    <ScheduledPauseIcon
+                      width={SIZE(14)}
+                      height={SIZE(14)}
+                      stroke="#494F5A"
+                      color="#494F5A"
+                    />
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.heroPillText}
+                      numberOfLines={1}
+                    >
+                      Scheduled Pause
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                {skipOn && (
+                  <TouchableOpacity
+                    style={[
+                      styles.heroPill,
+                      (!canControlQueue || ongoingAppts.length === 0) &&
+                        styles.heroPillDisabled,
+                    ]}
+                    onPress={() =>
+                      ongoingAppts.length > 0 &&
+                      handleStatusUpdate(ongoingAppts[0].id, 'skipped')
+                    }
+                    disabled={!canControlQueue || ongoingAppts.length === 0}
+                    activeOpacity={0.8}
+                  >
+                    <Text allowFontScaling={false} style={styles.heroPillText}>
+                      Skip
+                    </Text>
+                    <SkipIcon
+                      width={SIZE(14)}
+                      height={SIZE(14)}
+                      stroke="#494F5A"
+                      color="#494F5A"
+                    />
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {/* End Session and Next Token on one row */}
+              <View style={styles.ctaRow}>
+                <TouchableOpacity
+                  style={[styles.closeSessionBtn, styles.ctaClose]}
+                  onPress={confirmCloseSession}
+                  disabled={sessionLoading}
+                  activeOpacity={0.8}
+                >
+                  {sessionLoading ? (
+                    <ActivityIndicator size="small" color={colors.danger} />
+                  ) : (
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.closeSessionText}
+                    >
+                      End Session
+                    </Text>
+                  )}
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.nextTokenBtn,
+                    styles.ctaNext,
+                    (!canControlQueue ||
+                      allConsulted ||
+                      queueData.appointments.length === 0) &&
+                      styles.nextTokenBtnDisabled,
+                  ]}
+                  onPress={handleNextToken}
+                  disabled={
+                    !canControlQueue ||
+                    allConsulted ||
+                    queueData.appointments.length === 0
+                  }
+                  activeOpacity={0.85}
+                >
+                  <Text allowFontScaling={false} style={styles.nextTokenText}>
+                    Next Token
+                  </Text>
+                  <RightArrowIcon
+                    width={SIZE(16)}
+                    height={SIZE(16)}
+                    stroke={colors.white}
+                  />
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </View>
+      )}
+
+      {/* Session state banners */}
+      {selectedSchedule && queueState === 'NOT_STARTED' && (
+        <View style={[styles.sessionBanner, styles.sessionBannerRow]}>
+          <View style={styles.flex1}>
+            <Text allowFontScaling={false} style={styles.sessionBannerTitle}>
+              Queue hasn't started yet
+            </Text>
+            <Text allowFontScaling={false} style={styles.sessionBannerSub}>
+              Scheduled to begin at{' '}
+              <Text style={styles.sessionBannerTime}>
+                {formatTo12h(selectedSchedule.startTime)}
+              </Text>
+            </Text>
+            <Text allowFontScaling={false} style={styles.sessionBannerHint}>
+              Start the session to begin calling tokens.
+            </Text>
+          </View>
+        </View>
+      )}
+      {queueState === 'OPEN' && allConsulted && !isPaused && (
+        <View style={styles.sessionBanner}>
+          <Text allowFontScaling={false} style={styles.sessionBannerText}>
+            All patients have been consulted. Waiting for new appointments or
+            session end time.
+          </Text>
+        </View>
+      )}
+
+      {/* 5. Active Pauses Banner */}
+      {queueState === 'OPEN' && activePauses.length > 0 && (
+        <View style={styles.pauseBanner}>
+          <View style={styles.pauseItemLeft}>
+            <InstantPauseIcon
+              width={SIZE(16)}
+              height={SIZE(16)}
+              stroke={colors.warning}
+              color={colors.warning}
+            />
+            <Text allowFontScaling={false} style={styles.pauseText}>
+              Queue paused until {formatTo12h(activePauses[0].stopTime)}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.resumeBtn}
+            onPress={() => handleCancelPause(activePauses[0].id)}
+            activeOpacity={0.8}
+          >
+            <Text allowFontScaling={false} style={styles.resumeBtnText}>
+              Resume Queue
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {selectedSchedule && queueState !== 'CLOSED' && (
+        <UnconfirmedQueueBar
+          scheduleId={selectedSchedule.id}
+          date={getTodayDateStr()}
+          freeTokens={selectedSchedule.remainingTokenCount}
+          onChanged={reconnectQueue}
+        />
+      )}
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+      <StatusBarFill />
       {/* 1. Header */}
-      <View style={styles.header}>
-        <Text allowFontScaling={false} style={styles.headerTitle}>
-          Queue Management
-        </Text>
-      </View>
+      <AppHeader title="Queue Management" inset={false} />
 
       {/* 2. Doctor Selector Tabs */}
       {doctors.length > 1 && (
@@ -882,151 +1360,11 @@ const QueueScreen: React.FC = () => {
         </View>
       )}
 
-      {/* 5. Hero Card */}
-      {currentDoctor && (
-        <View style={styles.heroCard}>
-          {/* Doctor row */}
-          <View style={styles.heroTop}>
-            <Image
-              source={
-                currentDoctor.profilePicture
-                  ? { uri: currentDoctor.profilePicture }
-                  : defaultDoctorAvatar
-              }
-              style={styles.heroAvatar}
-            />
-            <View style={styles.heroDoctorInfo}>
-              <View style={styles.heroDoctorNameRow}>
-                <Text
-                  allowFontScaling={false}
-                  style={styles.heroDoctorName}
-                  numberOfLines={1}
-                >
-                  {currentDoctor.name}
-                </Text>
-                <View style={styles.liveBadge}>
-                  <View style={styles.liveDotGreen} />
-                  <Text allowFontScaling={false} style={styles.liveBadgeText}>
-                    Live
-                  </Text>
-                </View>
-              </View>
-              <Text
-                allowFontScaling={false}
-                style={styles.heroDoctorSpecialty}
-                numberOfLines={1}
-              >
-                {currentDoctor.specialties &&
-                currentDoctor.specialties.length > 0
-                  ? currentDoctor.specialties.join(', ')
-                  : 'Physician'}
-              </Text>
-            </View>
-          </View>
-
-          {/* Action buttons row */}
-          {selectedSchedule && (
-            <>
-              <View style={styles.heroBtnsRow}>
-                <TouchableOpacity
-                  style={[styles.heroPill, isPaused && styles.heroPillActive]}
-                  onPress={() => handleQuickPause(15)}
-                  activeOpacity={0.8}
-                >
-                  <InstantPauseIcon
-                    width={SIZE(16)}
-                    height={SIZE(16)}
-                    stroke={isPaused ? colors.white : '#494F5A'}
-                    color={isPaused ? colors.white : '#494F5A'}
-                  />
-                  <Text
-                    allowFontScaling={false}
-                    style={[
-                      styles.heroPillText,
-                      isPaused && styles.heroPillTextActive,
-                    ]}
-                  >
-                    Instant Pause
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.heroPill}
-                  onPress={() => setShowPauseModal(true)}
-                  activeOpacity={0.8}
-                >
-                  <ScheduledPauseIcon
-                    width={SIZE(16)}
-                    height={SIZE(16)}
-                    stroke="#494F5A"
-                    color="#494F5A"
-                  />
-                  <Text allowFontScaling={false} style={styles.heroPillText}>
-                    Scheduled Pause
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.heroPill}
-                  onPress={() =>
-                    ongoingAppts.length > 0 &&
-                    handleStatusUpdate(ongoingAppts[0].id, 'skipped')
-                  }
-                  activeOpacity={0.8}
-                >
-                  <Text allowFontScaling={false} style={styles.heroPillText}>
-                    Skip
-                  </Text>
-                  <SkipIcon
-                    width={SIZE(16)}
-                    height={SIZE(16)}
-                    stroke="#494F5A"
-                    color="#494F5A"
-                  />
-                </TouchableOpacity>
-              </View>
-
-              {/* Next Token CTA */}
-              <TouchableOpacity
-                style={styles.nextTokenBtn}
-                onPress={handleNextToken}
-                activeOpacity={0.85}
-              >
-                <Text allowFontScaling={false} style={styles.nextTokenText}>
-                  Next token
-                </Text>
-                <RightArrowIcon width={SIZE(16)} height={SIZE(16)} stroke={colors.white} />
-              </TouchableOpacity>
-            </>
-          )}
-        </View>
-      )}
-
-      {/* 5. Active Pauses Banner */}
-      {activePauses.length > 0 && (
-        <View style={styles.pauseBanner}>
-          <View style={styles.pauseItemLeft}>
-            <InstantPauseIcon
-              width={SIZE(16)}
-              height={SIZE(16)}
-              stroke={colors.warning}
-              color={colors.warning}
-            />
-            <Text allowFontScaling={false} style={styles.pauseText}>
-              Queue paused until {formatTo12h(activePauses[0].stopTime)}
-            </Text>
-          </View>
-          <TouchableOpacity
-            style={styles.resumeBtn}
-            onPress={() => handleCancelPause(activePauses[0].id)}
-            activeOpacity={0.8}
-          >
-            <Text allowFontScaling={false} style={styles.resumeBtnText}>
-              Resume Queue
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      {/* Doctor card, stats, controls and banners: fixed only when there's no list;
+          with tokens they scroll away with the list so the list gets the screen */}
+      {displayList.length === 0 || loadingSchedules || schedules.length === 0
+        ? queueHeader
+        : null}
 
       {/* Queue Patient List */}
       {loadingSchedules ? (
@@ -1044,9 +1382,12 @@ const QueueScreen: React.FC = () => {
           }
         >
           <View style={styles.emptyCircle}>
-            <Text allowFontScaling={false} style={styles.emptyIcon}>
-              📅
-            </Text>
+            <CalendarIcon
+              width={SIZE(34)}
+              height={SIZE(34)}
+              color={colors.primary}
+              stroke={colors.primary}
+            />
           </View>
           <Text allowFontScaling={false} style={styles.emptyTitle}>
             No Schedule Today
@@ -1072,9 +1413,12 @@ const QueueScreen: React.FC = () => {
           }
         >
           <View style={styles.emptyCircle}>
-            <Text allowFontScaling={false} style={styles.emptyIcon}>
-              🎉
-            </Text>
+            <QueueManagementIcon
+              width={SIZE(34)}
+              height={SIZE(34)}
+              color={colors.primary}
+              stroke={colors.primary}
+            />
           </View>
           <Text allowFontScaling={false} style={styles.emptyTitle}>
             Queue is Empty
@@ -1088,6 +1432,9 @@ const QueueScreen: React.FC = () => {
           data={displayList}
           keyExtractor={item => item.id}
           renderItem={renderQueueItem}
+          ListHeaderComponent={
+            <View style={styles.listHeader}>{queueHeader}</View>
+          }
           contentContainerStyle={styles.queueList}
           showsVerticalScrollIndicator={false}
           refreshControl={
@@ -1100,6 +1447,21 @@ const QueueScreen: React.FC = () => {
           }
         />
       )}
+
+      {/* Patient action sheet (⋯) */}
+      <TokenActionsSheet
+        token={menuToken}
+        onClose={() => setMenuToken(null)}
+        onChanged={reconnectQueue}
+        onPatched={(id, patch) =>
+          setQueueData(prev => ({
+            ...prev,
+            appointments: prev.appointments.map(a =>
+              a.id === id ? ({ ...a, ...patch } as QueueAppointment) : a,
+            ),
+          }))
+        }
+      />
 
       {/* 9. Sleek Pause Modal */}
       <Modal
@@ -1201,6 +1563,63 @@ const QueueScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  qStats: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: SIZE(12),
+    borderWidth: 1,
+    borderColor: '#E4ECFB',
+    borderRadius: SIZE(10),
+    backgroundColor: '#F5F8FF',
+    overflow: 'hidden',
+  },
+  qCaretOpen: { transform: [{ rotate: '180deg' }] },
+  heroRight: { flexDirection: 'row', alignItems: 'center', gap: SIZE(8) },
+  heroDuration: { alignItems: 'flex-end' },
+  heroDurationValue: {
+    fontSize: SIZE(13),
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+  },
+  heroDurationLabel: {
+    fontSize: SIZE(10.5),
+    fontFamily: fonts.regular,
+    color: colors.textMuted,
+  },
+  qStat: {
+    width: '50%',
+    paddingVertical: SIZE(5),
+    paddingHorizontal: SIZE(10),
+    borderColor: '#E4ECFB',
+    borderTopWidth: 1,
+  },
+  // Inner line between the two columns only (no double edge on the right)
+  qStatLeft: { borderRightWidth: 1 },
+  qStatWide: { width: '100%', borderTopWidth: 0 },
+  // Doctor card + banners: even space between them, and below the last one
+  headerStack: { gap: SIZE(10), paddingBottom: SIZE(10) },
+  listHeader: {
+    marginHorizontal: -SIZE(16),
+    marginTop: -SIZE(8),
+  },
+  qStatLabel: {
+    fontSize: SIZE(10.5),
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+  },
+  qStatValue: {
+    fontSize: SIZE(12.5),
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+    marginTop: SIZE(1),
+  },
+  tagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SIZE(6),
+    marginTop: SIZE(8),
+    paddingLeft: SIZE(4),
+  },
   safe: {
     flex: 1,
     backgroundColor: '#F5F5F6',
@@ -1226,7 +1645,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: SIZE(16),
   },
-  emptyIcon: { fontSize: SIZE(36) },
   emptyTitle: {
     fontSize: SIZE(18),
     fontFamily: fonts.bold,
@@ -1242,27 +1660,10 @@ const styles = StyleSheet.create({
   },
 
   // Header
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: SIZE(16),
-    paddingTop: SIZE(12),
-    paddingBottom: SIZE(12),
-    backgroundColor: colors.white,
-    borderBottomWidth: 1,
-    borderBottomColor: '#EAECF0',
-  },
-  headerTitle: {
-    fontSize: SIZE(22),
-    fontFamily: fonts.bold,
-    color: colors.textPrimary,
-    letterSpacing: -0.3,
-  },
 
   // Doctor Tabs
   doctorTabsWrap: {
-    backgroundColor: '#F5F5F6',
+    backgroundColor: colors.white,
     borderBottomWidth: 1,
     borderBottomColor: '#EAECF0',
   },
@@ -1273,11 +1674,11 @@ const styles = StyleSheet.create({
   },
   doctorTab: {
     paddingVertical: SIZE(7),
-    paddingHorizontal: SIZE(12),
-    borderRadius: SIZE(4),
+    paddingHorizontal: SIZE(14),
+    borderRadius: 999,
     backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: colors.white,
+    borderColor: '#EAECF0',
   },
   doctorTabActive: {
     borderColor: colors.primary,
@@ -1325,9 +1726,9 @@ const styles = StyleSheet.create({
   heroCard: {
     backgroundColor: colors.white,
     paddingHorizontal: SIZE(16),
-    paddingTop: SIZE(16),
-    paddingBottom: SIZE(16),
-    gap: SIZE(12),
+    paddingTop: SIZE(12),
+    paddingBottom: SIZE(14),
+    gap: SIZE(10),
     borderBottomWidth: 1,
     borderBottomColor: '#EAECF0',
   },
@@ -1384,20 +1785,115 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: SIZE(8),
   },
+  // Widths follow the label (Scheduled Pause is the longest), then share the spare room
   heroPill: {
+    flexGrow: 1,
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SIZE(5),
-    paddingVertical: SIZE(8),
-    paddingHorizontal: SIZE(14),
+    justifyContent: 'center',
+    gap: SIZE(4),
+    paddingVertical: SIZE(9),
+    paddingHorizontal: SIZE(10),
     borderRadius: radius.md,
     backgroundColor: '#F1F2F4',
     borderWidth: 1,
     borderColor: '#E8EAED',
   },
   heroPillActive: {},
-  heroPillText: {
+  heroPillDisabled: {
+    opacity: 0.45,
+  },
+  // Grey when it can't be pressed, instead of a washed-out green
+  nextTokenBtnDisabled: {
+    backgroundColor: '#D0D5DD',
+  },
+  sessionPrimaryBtn: {
+    backgroundColor: colors.primary,
+  },
+  ctaRow: { flexDirection: 'row', gap: SIZE(8) },
+  ctaClose: { width: 'auto', flex: 1, paddingVertical: SIZE(10) },
+  ctaNext: { width: 'auto', flex: 1.6 },
+  closeSessionBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+    paddingVertical: SIZE(10),
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
+  },
+  closeSessionText: {
+    fontSize: SIZE(14),
+    fontFamily: fonts.semiBold,
+    color: colors.danger,
+  },
+  sessionConnecting: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SIZE(8),
+    paddingVertical: SIZE(12),
+  },
+  sessionConnectingText: {
     fontSize: SIZE(13),
+    fontFamily: fonts.medium,
+    color: '#64748B',
+  },
+  // Same colours as the web's "Session ended" badge
+  closedBadge: {
+    backgroundColor: '#F2F4F7',
+  },
+  closedDot: {
+    backgroundColor: '#98A2B3',
+  },
+  closedBadgeText: {
+    color: '#344054',
+  },
+  sessionBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SIZE(12),
+    paddingVertical: SIZE(12),
+  },
+  sessionBannerTitle: {
+    fontSize: SIZE(14),
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+    marginBottom: SIZE(2),
+  },
+  sessionBannerSub: {
+    fontSize: SIZE(13),
+    fontFamily: fonts.regular,
+    color: '#344054',
+  },
+  sessionBannerTime: { fontFamily: fonts.semiBold, color: colors.primary },
+  sessionBannerHint: {
+    fontSize: SIZE(12),
+    fontFamily: fonts.regular,
+    color: colors.textMuted,
+    marginTop: SIZE(2),
+  },
+  flex1: { flex: 1 },
+  sessionBanner: {
+    marginHorizontal: SIZE(16),
+    backgroundColor: '#EFF6FF',
+    borderRadius: radius.md,
+    paddingHorizontal: SIZE(14),
+    paddingVertical: SIZE(10),
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  sessionBannerText: {
+    fontSize: SIZE(12),
+    lineHeight: SIZE(17),
+    fontFamily: fonts.medium,
+    color: '#1E40AF',
+  },
+  heroPillText: {
+    fontSize: SIZE(12.5),
+    flexShrink: 1,
     fontFamily: fonts.medium,
     color: '#32363E',
   },
@@ -1411,12 +1907,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: SIZE(8),
     width: '100%',
-    paddingVertical: SIZE(14),
+    paddingVertical: SIZE(11),
     borderRadius: radius.md,
     backgroundColor: '#16A34A',
   },
   nextTokenText: {
-    fontSize: SIZE(15),
+    fontSize: SIZE(14),
     fontFamily: fonts.bold,
     color: colors.white,
   },
@@ -1424,7 +1920,6 @@ const styles = StyleSheet.create({
   // Pause Banner
   pauseBanner: {
     marginHorizontal: SIZE(16),
-    marginTop: SIZE(8),
     backgroundColor: '#FFF7EC',
     borderRadius: radius.md,
     paddingHorizontal: SIZE(16),
@@ -1466,81 +1961,65 @@ const styles = StyleSheet.create({
     gap: SIZE(8),
   },
   queueCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: colors.white,
     borderRadius: radius.lg,
-    paddingVertical: SIZE(14),
-    paddingHorizontal: SIZE(16),
+    paddingVertical: SIZE(12),
+    paddingHorizontal: SIZE(12),
     borderWidth: 1,
-    borderColor: '#E8ECF2',
-    shadowColor: '#101828',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1,
-    gap: SIZE(10),
+    borderColor: '#EAECF0',
   },
   queueCardCurrent: {
     borderColor: colors.primary,
-    backgroundColor: '#F5F9FF',
+    backgroundColor: '#F0F5FF',
   },
   queueCardCancelled: {
-    borderColor: '#FECACA',
-    backgroundColor: '#FFFBFB',
-    opacity: 0.85,
+    opacity: 0.7,
+  },
+  queueCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SIZE(10),
   },
 
-  // Token column
-  tokenCol: {
-    alignItems: 'center',
-    gap: SIZE(4),
-    minWidth: SIZE(38),
-  },
+  // Token badge (bordered square, filled when current)
   tokenBox: {
-    width: SIZE(38),
-    height: SIZE(38),
-    borderRadius: radius.md,
-    backgroundColor: '#F1F5F9',
+    width: SIZE(34),
+    height: SIZE(34),
+    borderRadius: SIZE(8),
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
   tokenBoxCurrent: {
-    backgroundColor: colors.primary,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   tokenNumText: {
     fontSize: SIZE(13),
-    fontFamily: fonts.bold,
+    fontFamily: fonts.semiBold,
     color: colors.textPrimary,
   },
   tokenNumTextCurrent: {
     color: colors.white,
   },
-  tokenTime: {
-    fontSize: SIZE(10),
-    fontFamily: fonts.regular,
-    color: colors.textMuted,
-  },
 
   // Initials avatar
-  initialsCircle: {
-    width: SIZE(36),
-    height: SIZE(36),
-    borderRadius: SIZE(18),
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  initialsText: {
-    fontSize: SIZE(13),
-    fontFamily: fonts.bold,
+  patientAvatar: {
+    width: SIZE(32),
+    height: SIZE(32),
+    borderRadius: SIZE(16),
+    backgroundColor: '#EEF0F4',
   },
 
   // Patient info
   queueInfo: {
     flex: 1,
+    minWidth: 0,
   },
   queuePatient: {
-    fontSize: SIZE(13),
+    fontSize: SIZE(14),
     fontFamily: fonts.semiBold,
     color: colors.textPrimary,
   },
@@ -1548,75 +2027,123 @@ const styles = StyleSheet.create({
     textDecorationLine: 'line-through',
     color: colors.textSecondary,
   },
-  queuePhone: {
-    fontSize: SIZE(11),
+  queueMeta: {
+    fontSize: SIZE(12),
     color: colors.textSecondary,
-    fontFamily: fonts.regular,
+    fontFamily: fonts.medium,
     marginTop: SIZE(2),
   },
 
-  // Status column
-  queueActionsCol: {
-    alignItems: 'flex-end',
-    gap: SIZE(6),
-  },
-  statusRow: {
+  // Status badge (pill with dot)
+  statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: SIZE(5),
+    paddingHorizontal: SIZE(8),
+    paddingVertical: SIZE(3),
+    borderRadius: radius.full,
   },
   statusDot: {
-    width: SIZE(7),
-    height: SIZE(7),
-    borderRadius: SIZE(4),
-  },
-  statusDotSolid: {
-    width: SIZE(9),
-    height: SIZE(9),
-    borderRadius: SIZE(5),
+    width: SIZE(6),
+    height: SIZE(6),
+    borderRadius: SIZE(3),
   },
   statusText: {
     fontSize: SIZE(11),
     fontFamily: fonts.semiBold,
   },
-  actionsRow: {
+
+  // Row actions
+  queueCardActions: {
     flexDirection: 'row',
-    gap: SIZE(5),
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: SIZE(8),
+    marginTop: SIZE(10),
+    paddingTop: SIZE(10),
+    borderTopWidth: 1,
+    borderTopColor: '#F2F4F7',
   },
-  miniBtn: {
-    paddingVertical: SIZE(4),
-    paddingHorizontal: SIZE(10),
-    borderRadius: radius.full,
-    backgroundColor: '#EFF6FF',
+  rowBtn: {
+    paddingVertical: SIZE(7),
+    paddingHorizontal: SIZE(14),
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: '#BFDBFE',
+    borderColor: colors.border,
+    backgroundColor: colors.white,
     alignItems: 'center',
   },
-  miniBtnSkip: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FDE68A',
+  rowBtnPrimary: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
-  miniBtnDone: {
-    backgroundColor: '#16A34A',
-    borderColor: '#15803D',
-  },
-  miniBtnCancel: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-  },
-  miniBtnReopen: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#BFDBFE',
-  },
-  miniBtnReopenText: {
-    fontSize: SIZE(11),
-    fontFamily: fonts.bold,
-    color: colors.primary,
-  },
-  miniBtnText: {
-    fontSize: SIZE(11),
+  rowBtnText: {
+    fontSize: SIZE(13),
     fontFamily: fonts.semiBold,
-    color: colors.primary,
+    color: '#344054',
+  },
+  rowBtnTextPrimary: {
+    color: colors.white,
+  },
+
+  dotsBtn: {
+    width: SIZE(28),
+    height: SIZE(28),
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -SIZE(4),
+  },
+
+  // Patient action sheet
+  sheetOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  sheetCard: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    paddingHorizontal: SIZE(20),
+    paddingTop: SIZE(20),
+    paddingBottom: SIZE(32),
+  },
+  sheetTitle: {
+    fontSize: SIZE(16),
+    fontFamily: fonts.bold,
+    color: colors.textPrimary,
+  },
+  sheetSubtitle: {
+    fontSize: SIZE(13),
+    fontFamily: fonts.medium,
+    color: colors.textSecondary,
+    marginTop: SIZE(2),
+    marginBottom: SIZE(12),
+  },
+  sheetOption: {
+    paddingVertical: SIZE(14),
+    borderTopWidth: 1,
+    borderTopColor: '#F2F4F7',
+  },
+  sheetOptionText: {
+    fontSize: SIZE(15),
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+  },
+  sheetOptionDanger: {
+    color: '#D92D20',
+  },
+  sheetDismiss: {
+    marginTop: SIZE(8),
+    alignItems: 'center',
+    borderRadius: radius.md,
+    borderTopWidth: 0,
+    backgroundColor: '#F2F4F7',
+  },
+  sheetDismissText: {
+    fontSize: SIZE(15),
+    fontFamily: fonts.semiBold,
+    color: '#344054',
   },
 
   // Pause Modal

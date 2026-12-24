@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Image,
   ScrollView,
+  BackHandler,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -21,11 +22,29 @@ import LocationIcon from '../../assets/icons/location-icon.svg';
 
 interface Props {
   onSelect: () => void;
+  /** Back to the profile already in use (Switch Profile) */
   onBack: () => void;
+  canGoBack: boolean;
+  onLogout: () => void;
 }
 
-const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
+// "In use" marker on the profile that's active now
+const CurrentTag: React.FC = () => (
+  <View style={styles.currentTag}>
+    <Text allowFontScaling={false} style={styles.currentTagText}>
+      Current
+    </Text>
+  </View>
+);
+
+const SelectProfileScreen: React.FC<Props> = ({
+  onSelect,
+  onBack,
+  canGoBack,
+  onLogout,
+}) => {
   const {
+    activeContext,
     setTokens,
     setContexts: storeContexts,
     setActiveContext,
@@ -35,6 +54,22 @@ const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState<string | null>(null);
   const [failedId, setFailedId] = useState<string | null>(null);
+
+  // Android back button: same as the ← (only when there's somewhere to go)
+  useEffect(() => {
+    if (!canGoBack) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (switching) return true;
+      onBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, [canGoBack, onBack, switching]);
+
+  const isCurrent = (ctx: UserContext) =>
+    !!activeContext &&
+    activeContext.role === ctx.role &&
+    activeContext.medicalCenter.id === ctx.medicalCenter.id;
 
   useEffect(() => {
     getContexts()
@@ -49,6 +84,11 @@ const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
   }, []);
 
   const handleSelect = async (ctx: UserContext) => {
+    // Already using this one: just go back to it
+    if (isCurrent(ctx) && canGoBack) {
+      onBack();
+      return;
+    }
     setSwitching(ctx.medicalCenter.id);
     setFailedId(null);
     try {
@@ -95,11 +135,27 @@ const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
         contentContainerStyle={styles.scroll}
         keyboardShouldPersistTaps="handled"
       >
+        {/* Right after login there's no profile yet: let them log out */}
+        {!canGoBack && (
+          <View style={styles.topBar}>
+            <TouchableOpacity
+              onPress={onLogout}
+              disabled={switching !== null}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <Text allowFontScaling={false} style={styles.logoutText}>
+                Log out
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
         <Text allowFontScaling={false} style={styles.title}>
-          Select Your Profile
+          {canGoBack ? 'Switch Profile' : 'Select Your Profile'}
         </Text>
         <Text allowFontScaling={false} style={styles.subtitle}>
-          Enter your email address and password to login
+          {canGoBack
+            ? 'Choose the clinic or role to switch to.'
+            : 'Choose the clinic or role to continue.'}
         </Text>
 
         {loading ? (
@@ -151,6 +207,7 @@ const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
                         >
                           {ctx.medicalCenter.name}
                         </Text>
+                        {isCurrent(ctx) && <CurrentTag />}
                         <Text
                           allowFontScaling={false}
                           style={styles.doctorSubtitle}
@@ -184,6 +241,7 @@ const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
                         >
                           {ctx.medicalCenter.name}
                         </Text>
+                        {isCurrent(ctx) && <CurrentTag />}
                         {specialtiesLine(ctx) ? (
                           <Text
                             allowFontScaling={false}
@@ -234,6 +292,32 @@ const SelectProfileScreen: React.FC<Props> = ({ onSelect }) => {
 };
 
 const styles = StyleSheet.create({
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    minHeight: SIZE(36),
+    marginBottom: SIZE(8),
+  },
+  logoutText: {
+    fontSize: SIZE(14),
+    fontFamily: fonts.semiBold,
+    color: colors.danger,
+  },
+  currentTag: {
+    alignSelf: 'flex-start',
+    marginTop: SIZE(3),
+    marginBottom: SIZE(2),
+    paddingHorizontal: SIZE(8),
+    paddingVertical: SIZE(2),
+    borderRadius: SIZE(10),
+    backgroundColor: '#ECFDF3',
+  },
+  currentTagText: {
+    fontSize: SIZE(11),
+    fontFamily: fonts.semiBold,
+    color: '#039855',
+  },
   safe: {
     flex: 1,
     backgroundColor: colors.pageBg,
