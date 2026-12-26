@@ -21,6 +21,7 @@ import type { SettingsSection } from './SettingsSectionScreen';
 import { colors, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import { BuildingIcon, RightArrowIcon } from '../../assets/icons';
+import DeviceInfo from 'react-native-device-info';
 
 interface Props {
   onSwitchProfile: () => void;
@@ -350,19 +351,22 @@ const SettingsScreen: React.FC<Props> = ({ onSwitchProfile }) => {
           ))}
         </View>
 
-        <TouchableOpacity
-          style={styles.logoutBtn}
-          onPress={handleLogout}
-          activeOpacity={0.8}
-        >
-          <Text allowFontScaling={false} style={styles.logoutText}>
-            Logout
-          </Text>
-        </TouchableOpacity>
+        {/* Pinned to the bottom, away from the other rows, to avoid accidental taps */}
+        <View style={styles.footer}>
+          <TouchableOpacity
+            style={styles.logoutBtn}
+            onPress={handleLogout}
+            activeOpacity={0.8}
+          >
+            <Text allowFontScaling={false} style={styles.logoutText}>
+              Logout
+            </Text>
+          </TouchableOpacity>
 
-        <Text allowFontScaling={false} style={styles.version}>
-          Aptly Clinic v1.0.0
-        </Text>
+          <Text allowFontScaling={false} style={styles.version}>
+            Aptly Clinic v{DeviceInfo.getVersion()}
+          </Text>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -370,7 +374,8 @@ const SettingsScreen: React.FC<Props> = ({ onSwitchProfile }) => {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.pageBg },
-  content: { padding: SIZE(16), paddingBottom: SIZE(40) },
+  content: { flexGrow: 1, padding: SIZE(16), paddingBottom: SIZE(24) },
+  footer: { marginTop: 'auto', paddingTop: SIZE(40) },
   flex: { flex: 1 },
   hero: {
     flexDirection: 'row',

@@ -18,4 +18,4 @@ export const LOCAL_URL =
 
 // Production for every build. To test against the local server, use
 // LOCAL_URL here instead.
-export const API_BASE_URL = PROD_URL;
+export const API_BASE_URL = LOCAL_URL;

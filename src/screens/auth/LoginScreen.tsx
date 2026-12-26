@@ -8,6 +8,7 @@ import {
   Platform,
   Image,
   TouchableOpacity,
+  Linking,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { AuthStackParamList } from '../../navigation/types';
@@ -22,6 +23,9 @@ import { colors, typography, radius, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import EmailIcon from '../../assets/icons/email-icon-2.svg';
 import LockIcon from '../../assets/icons/lock.svg';
+
+// Hidden until password reset is implemented. Set to true to show the link again.
+const SHOW_FORGOT_PASSWORD = false;
 
 type Props = NativeStackScreenProps<AuthStackParamList, 'Login'> & {
   onLogin: (contexts: UserContext[], isNewAccount: boolean) => void;
@@ -128,23 +132,31 @@ const LoginScreen: React.FC<Props> = ({ onLogin }) => {
               leftIcon={<LockIcon width={SIZE(18)} height={SIZE(18)} />}
             />
 
-            <TouchableOpacity style={styles.forgotRow}>
-              <Text allowFontScaling={false} style={styles.forgotText}>
-                Forgot password?
-              </Text>
-            </TouchableOpacity>
+            {SHOW_FORGOT_PASSWORD && (
+              <TouchableOpacity style={styles.forgotRow}>
+                <Text allowFontScaling={false} style={styles.forgotText}>
+                  Forgot password?
+                </Text>
+              </TouchableOpacity>
+            )}
 
             <Button
               label="Login"
               onPress={handleLogin}
               loading={loading}
               fullWidth
-              style={styles.loginBtn}
+              style={
+                SHOW_FORGOT_PASSWORD ? styles.loginBtn : styles.loginBtnNoForgot
+              }
             />
 
             <Text allowFontScaling={false} style={styles.helpText}>
               Having trouble logging in?{' '}
-              <Text allowFontScaling={false} style={styles.helpLink}>
+              <Text
+                allowFontScaling={false}
+                style={styles.helpLink}
+                onPress={() => Linking.openURL('https://www.aptly.care/partners')}
+              >
                 Contact Us
               </Text>
             </Text>
@@ -217,6 +229,10 @@ const styles = StyleSheet.create({
   },
   loginBtn: {
     borderRadius: radius.lg,
+  },
+  loginBtnNoForgot: {
+    borderRadius: radius.lg,
+    marginTop: SIZE(8),
   },
   helpText: {
     fontSize: SIZE(14),

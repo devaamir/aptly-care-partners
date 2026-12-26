@@ -11,6 +11,7 @@ import {
 import { colors, typography, spacing, radius, fonts } from '../styles/theme';
 import { SIZE } from '../themes/sizes';
 import SecurityEyeIcon from '../assets/icons/security-eye.svg';
+import EyeOpenIcon from '../assets/icons/eye-open.svg';
 
 interface InputFieldProps {
   label?: string;
@@ -84,7 +85,11 @@ const InputField: React.FC<InputFieldProps> = ({
             onPress={() => setShowPassword(v => !v)}
             style={styles.eyeButton}
           >
-            <SecurityEyeIcon width={20} height={20} />
+            {showPassword ? (
+              <EyeOpenIcon width={20} height={20} />
+            ) : (
+              <SecurityEyeIcon width={20} height={20} />
+            )}
           </TouchableOpacity>
         )}
         {rightElement && !isPassword && (

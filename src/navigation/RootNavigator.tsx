@@ -107,9 +107,9 @@ function useTabScreenOptions(): BottomTabNavigationOptions {
   const insets = useSafeAreaInsets();
   const bottomPadding = Math.max(
     insets.bottom,
-    Platform.OS === 'ios' ? SIZE(14) : SIZE(8),
+    Platform.OS === 'ios' ? SIZE(14) : SIZE(12),
   );
-  const tabHeight = SIZE(58) + bottomPadding;
+  const tabHeight = SIZE(64) + bottomPadding;
 
   return {
     tabBarActiveTintColor: '#2879E4',
@@ -551,7 +551,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingTop: SIZE(6),
+    paddingTop: SIZE(10),
   },
   tabLabel: {
     fontSize: SIZE(11),
