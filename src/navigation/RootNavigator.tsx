@@ -26,6 +26,7 @@ import { useAppContext } from '../context/AppContext';
 import { useFeatures } from '../context/FeaturesContext';
 import { colors, typography, fonts } from '../styles/theme';
 import { SIZE } from '../themes/sizes';
+import { useLayout } from '../themes/layout';
 
 import DashboardIcon from '../assets/icons/dashboard-icon.svg';
 import DashboardSelectedIcon from '../assets/icons/dashboard-selected.svg';
@@ -83,28 +84,47 @@ interface TabIconProps {
 }
 
 function TabIcon({ Icon, color, focused }: TabIconProps) {
+  // On tablets the highlight wraps icon + label instead (see TabBarButton)
+  const { isWide } = useLayout();
   return (
-    <View style={[styles.tabIconWrapper, focused && styles.tabIconActive]}>
+    <View
+      style={[
+        styles.tabIconWrapper,
+        focused && !isWide && styles.tabIconActive,
+      ]}
+    >
       <Icon width={ICON_SIZE} height={ICON_SIZE} stroke={color} color={color} />
     </View>
   );
 }
 
 function TabBarButton(props: BottomTabBarButtonProps) {
+  const { isWide } = useLayout();
+  const { children, style, ...rest } = props;
   const focused = Boolean(
     (props as any)['aria-selected'] ?? props.accessibilityState?.selected,
   );
   return (
     <Pressable
-      {...props}
-      style={[props.style, styles.tabBarButton]}
+      {...rest}
+      style={[style, styles.tabBarButton, isWide && styles.tabBarButtonWide]}
       accessibilityState={{ ...props.accessibilityState, selected: focused }}
-    />
+    >
+      {isWide ? (
+        // Tablets show the label beside the icon: one pill around both
+        <View style={[styles.tabPillWide, focused && styles.tabIconActive]}>
+          {children as React.ReactNode}
+        </View>
+      ) : (
+        children
+      )}
+    </Pressable>
   );
 }
 
 function useTabScreenOptions(): BottomTabNavigationOptions {
   const insets = useSafeAreaInsets();
+  const { isWide } = useLayout();
   const bottomPadding = Math.max(
     insets.bottom,
     Platform.OS === 'ios' ? SIZE(14) : SIZE(12),
@@ -138,6 +158,7 @@ function useTabScreenOptions(): BottomTabNavigationOptions {
         minimumFontScale={0.8}
         style={[
           styles.tabLabel,
+          isWide && styles.tabLabelWide,
           { color, fontFamily: focused ? fonts.semiBold : fonts.medium },
         ]}
       >
@@ -553,6 +574,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingTop: SIZE(10),
   },
+  tabBarButtonWide: { paddingTop: 0 },
+  tabPillWide: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SIZE(6),
+    paddingVertical: SIZE(6),
+    paddingHorizontal: SIZE(14),
+    borderRadius: SIZE(20),
+  },
+  tabLabelWide: { marginTop: 0, marginLeft: 0 },
   tabLabel: {
     fontSize: SIZE(11),
     marginTop: SIZE(3),

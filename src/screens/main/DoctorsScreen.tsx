@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  FlatList,
   ActivityIndicator,
   RefreshControl,
   Image,
@@ -37,6 +36,7 @@ import { StatusBarFill } from '../../components/ui';
 import { AppHeader } from '../../components/AppHeader';
 import { SIZE } from '../../themes/sizes';
 import { SearchIcon, DoctorsIcon } from '../../assets/icons';
+import GridFlatList from '../../components/GridFlatList';
 
 const doctorProfileImg = require('../../assets/images/doctor-profile.png');
 
@@ -367,7 +367,7 @@ const DoctorsScreen: React.FC = () => {
               </Text>
             </View>
           ) : (
-            <FlatList
+            <GridFlatList
               data={filtered}
               keyExtractor={item => item.id}
               renderItem={renderItem}

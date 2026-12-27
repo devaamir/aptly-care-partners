@@ -14,6 +14,7 @@ import { setPassword as setPasswordApi } from '../../services/api';
 import InputField from '../../components/InputField';
 import Button from '../../components/Button';
 import { colors, typography, spacing, radius, fonts } from '../../styles/theme';
+import { MAX_FORM_WIDTH } from '../../themes/layout';
 
 type Props = NativeStackScreenProps<AuthStackParamList, 'SetPassword'>;
 
@@ -192,6 +193,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.pageBg,
   },
   container: {
+    width: '100%',
+    maxWidth: MAX_FORM_WIDTH,
+    alignSelf: 'center',
     flexGrow: 1,
     justifyContent: 'center',
     padding: spacing.base,

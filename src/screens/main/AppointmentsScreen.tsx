@@ -9,9 +9,9 @@ import {
   View,
   Text,
   StyleSheet,
-  FlatList,
   TouchableOpacity,
   ActivityIndicator,
+  FlatList,
   RefreshControl,
   TextInput,
   Image,
@@ -54,6 +54,11 @@ import {
 import Badge, { tokenStatusVariant } from '../../components/Badge';
 import { colors, radius, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
+import {
+  AppointmentsTableHeader,
+  AppointmentsTableRow,
+} from '../../components/appointments/AppointmentsTable';
+import { useLayout } from '../../themes/layout';
 import {
   SearchIcon,
   CalendarIcon,
@@ -269,6 +274,9 @@ const DropPill: React.FC<{
 const AppointmentsScreen: React.FC = () => {
   const { activeDoctor } = useAppContext();
   const { isOn, reload: reloadFeatures } = useFeatures();
+  // Tablets: a table like the web (all columns in landscape, fewer in portrait)
+  const { isWide, isXWide } = useLayout();
+  const tableDensity = isXWide ? 'full' : 'compact';
   const navigation = useNavigation<NavigationProp<SharedStackParamList>>();
   const paymentsOn = isOn('payments');
   const unconfirmedOn = isOn('booking.unconfirmed');
@@ -821,6 +829,29 @@ const AppointmentsScreen: React.FC = () => {
     );
   };
 
+  const renderTableRow = ({
+    item,
+    index,
+  }: {
+    item: Appointment;
+    index: number;
+  }) =>
+    item.kind === 'unconfirmed' && item.unconfirmed ? (
+      <View style={styles.tableUnconfirmed}>{renderUnconfirmed(item)}</View>
+    ) : (
+      <AppointmentsTableRow
+        item={item}
+        density={tableDensity}
+        paymentsOn={paymentsOn}
+        session={`${to12h(item.schedule?.startTime)} - ${to12h(
+          item.schedule?.stopTime,
+        )}`}
+        date={formatDate(item.appointmentDate)}
+        last={index === filtered.length - 1}
+        onManage={() => setMenuToken(toTokenRef(item))}
+      />
+    );
+
   // Dropdown labels and options (same wording as the web)
   const dateLabel = (f: DateFilterType) =>
     f === 'Date'
@@ -1055,11 +1086,24 @@ const AppointmentsScreen: React.FC = () => {
         </View>
       ) : (
         <FlatList
+          // Phones: expandable cards. Tablets: a table with a sticky header.
+          key={isWide ? 'table' : 'cards'}
           data={filtered}
-          extraData={expandedCardId}
+          extraData={isWide ? tableDensity : expandedCardId}
           keyExtractor={item => item.id}
-          renderItem={renderItem}
-          contentContainerStyle={styles.listContainer}
+          renderItem={isWide ? renderTableRow : renderItem}
+          ListHeaderComponent={
+            isWide ? (
+              <AppointmentsTableHeader
+                density={tableDensity}
+                paymentsOn={paymentsOn}
+              />
+            ) : undefined
+          }
+          stickyHeaderIndices={isWide ? [0] : undefined}
+          contentContainerStyle={
+            isWide ? styles.tableContainer : styles.listContainer
+          }
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
@@ -1591,6 +1635,8 @@ const styles = StyleSheet.create({
   cardExpanded: {
     borderColor: colors.primary,
   },
+  tableContainer: { padding: SIZE(16), paddingBottom: SIZE(100) },
+  tableUnconfirmed: { marginVertical: SIZE(6) },
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',

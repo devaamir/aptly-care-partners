@@ -20,6 +20,7 @@ import { Centered, EmptyState, ErrorBanner } from '../../components/ui';
 import { colors, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import { SearchIcon } from '../../assets/icons';
+import { MAX_COLUMN_WIDTH } from '../../themes/layout';
 
 const TABS: Array<{ value: LeaveStatus | ''; label: string }> = [
   { value: 'Pending', label: 'Pending' },
@@ -255,7 +256,14 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   tabTextActive: { color: colors.white, fontFamily: fonts.semiBold },
-  list: { padding: SIZE(16), paddingBottom: SIZE(100), flexGrow: 1 },
+  list: {
+    width: '100%',
+    maxWidth: MAX_COLUMN_WIDTH,
+    alignSelf: 'center',
+    padding: SIZE(16),
+    paddingBottom: SIZE(100),
+    flexGrow: 1,
+  },
   errorWrap: { marginBottom: SIZE(12) },
   footer: { marginVertical: SIZE(20) },
   fab: {

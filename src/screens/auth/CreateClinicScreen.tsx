@@ -28,6 +28,7 @@ import {
 } from '../../components/ui';
 import { colors, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
+import { MAX_FORM_WIDTH } from '../../themes/layout';
 
 interface Props {
   onCreated: () => void;
@@ -230,7 +231,7 @@ const CreateClinicScreen: React.FC<Props> = ({ onCreated, onLogout }) => {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.white },
   flex: { flex: 1 },
-  content: { padding: SIZE(20), gap: SIZE(14), paddingBottom: SIZE(40) },
+  content: { width: '100%', maxWidth: MAX_FORM_WIDTH, alignSelf: 'center', padding: SIZE(20), gap: SIZE(14), paddingBottom: SIZE(40) },
   title: { fontSize: SIZE(24), fontFamily: fonts.bold, color: colors.textPrimary },
   subtitle: { fontSize: SIZE(14), fontFamily: fonts.regular, color: colors.textSecondary, marginTop: -SIZE(8) },
   row: { flexDirection: 'row', gap: SIZE(10) },

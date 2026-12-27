@@ -22,6 +22,7 @@ import { colors, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import { BuildingIcon, RightArrowIcon } from '../../assets/icons';
 import DeviceInfo from 'react-native-device-info';
+import { MAX_COLUMN_WIDTH } from '../../themes/layout';
 
 interface Props {
   onSwitchProfile: () => void;
@@ -374,7 +375,14 @@ const SettingsScreen: React.FC<Props> = ({ onSwitchProfile }) => {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.pageBg },
-  content: { flexGrow: 1, padding: SIZE(16), paddingBottom: SIZE(24) },
+  content: {
+    width: '100%',
+    maxWidth: MAX_COLUMN_WIDTH,
+    alignSelf: 'center',
+    flexGrow: 1,
+    padding: SIZE(16),
+    paddingBottom: SIZE(24),
+  },
   footer: { marginTop: 'auto', paddingTop: SIZE(40) },
   flex: { flex: 1 },
   hero: {

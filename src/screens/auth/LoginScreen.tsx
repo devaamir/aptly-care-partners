@@ -23,6 +23,7 @@ import { colors, typography, radius, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import EmailIcon from '../../assets/icons/email-icon-2.svg';
 import LockIcon from '../../assets/icons/lock.svg';
+import { MAX_FORM_WIDTH } from '../../themes/layout';
 
 // Hidden until password reset is implemented. Set to true to show the link again.
 const SHOW_FORGOT_PASSWORD = false;
@@ -151,18 +152,19 @@ const LoginScreen: React.FC<Props> = ({ onLogin }) => {
             />
 
             <Text allowFontScaling={false} style={styles.helpText}>
-              Having trouble logging in?{' '}
+              New clinic?{' '}
               <Text
                 allowFontScaling={false}
                 style={styles.helpLink}
-                onPress={() => Linking.openURL('https://www.aptly.care/partners')}
+                onPress={() =>
+                  Linking.openURL('https://www.aptly.care/partners')
+                }
               >
-                Contact Us
+                Join Aptly Care
               </Text>
             </Text>
           </View>
         </ScrollView>
-
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -174,6 +176,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
   },
   container: {
+    width: '100%',
+    maxWidth: MAX_FORM_WIDTH,
+    alignSelf: 'center',
     flexGrow: 1,
     paddingHorizontal: SIZE(24),
     paddingBottom: SIZE(32),

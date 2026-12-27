@@ -25,6 +25,7 @@ import { Chips } from '../ui';
 import DateScheduleSheet, { fmtLong, fmtShort, leaveLabel, weekdayOf } from './DateScheduleSheet';
 import { to12h } from './ShiftRows';
 import WeeklyScheduleSheet from './WeeklyScheduleSheet';
+import GridFlatList from '../GridFlatList';
 
 const doctorProfileImg = require('../../assets/images/doctor-profile.png');
 
@@ -425,7 +426,7 @@ const DoctorSchedulesView: React.FC = () => {
           </View>
         </ScrollView>
       ) : view === 'Day' ? (
-        <FlatList
+        <GridFlatList
           data={dayRows}
           keyExtractor={r => r.doctor.id}
           renderItem={renderDayRow}

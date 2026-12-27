@@ -40,6 +40,7 @@ import WeeklyScheduleSheet from '../../components/doctors/WeeklyScheduleSheet';
 import { Centered, ErrorBanner, uiStyles } from '../../components/ui';
 import { colors, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
+import { MAX_COLUMN_WIDTH } from '../../themes/layout';
 import {
   formatDateTime,
   formatMoney,
@@ -795,7 +796,14 @@ const Info: React.FC<{ label: string; value?: string | null }> = ({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.pageBg },
-  content: { padding: SIZE(16), gap: SIZE(12), paddingBottom: SIZE(40) },
+  content: {
+    width: '100%',
+    maxWidth: MAX_COLUMN_WIDTH,
+    alignSelf: 'center',
+    padding: SIZE(16),
+    gap: SIZE(12),
+    paddingBottom: SIZE(40),
+  },
   hero: { flexDirection: 'row', alignItems: 'center', gap: SIZE(14) },
   avatar: {
     width: SIZE(64),

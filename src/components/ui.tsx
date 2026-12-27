@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../styles/theme';
 import { SIZE } from '../themes/sizes';
 import { ImageSourceHost } from './ImageSourcePicker';
+import { MAX_SHEET_WIDTH, useLayout } from '../themes/layout';
 import {
   formatDisplayDate,
   isISODate,
@@ -49,6 +50,9 @@ export const Sheet: React.FC<SheetProps> = ({
   inline,
 }) => {
   const insets = useSafeAreaInsets();
+  // Tablets: a centred card (form-sheet style) instead of a bottom sheet
+  const { isWide: centered } = useLayout();
+  const bottomGap = centered ? SIZE(14) : Math.max(insets.bottom, SIZE(14));
   if (inline === 'page') {
     return (
       <View>
@@ -92,11 +96,11 @@ export const Sheet: React.FC<SheetProps> = ({
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType={centered ? 'fade' : 'slide'}
       statusBarTranslucent
       onRequestClose={onClose}
     >
-      <View style={s.overlay}>
+      <View style={[s.overlay, centered && s.overlayCentered]}>
         <TouchableOpacity
           style={s.backdrop}
           activeOpacity={1}
@@ -104,10 +108,10 @@ export const Sheet: React.FC<SheetProps> = ({
         />
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={s.sheetWrap}
+          style={[s.sheetWrap, centered && s.sheetWrapCentered]}
         >
-          <View style={s.sheet}>
-            <View style={s.handle} />
+          <View style={[s.sheet, centered && s.sheetCentered]}>
+            {!centered && <View style={s.handle} />}
             <View style={s.header}>
               <View style={s.flex}>
                 <Text
@@ -146,15 +150,12 @@ export const Sheet: React.FC<SheetProps> = ({
             </ScrollView>
             {footer ? (
               <View
-                style={[
-                  s.footer,
-                  { paddingBottom: Math.max(insets.bottom, SIZE(14)) },
-                ]}
+                style={[s.footer, { paddingBottom: bottomGap }]}
               >
                 {footer}
               </View>
             ) : (
-              <View style={{ height: Math.max(insets.bottom, SIZE(14)) }} />
+              <View style={{ height: bottomGap }} />
             )}
           </View>
         </KeyboardAvoidingView>
@@ -873,13 +874,16 @@ const s = StyleSheet.create({
     backgroundColor: 'rgba(16,24,40,0.45)',
   },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  sheetWrap: { maxHeight: '92%' },
+  sheetWrap: { width: '100%', maxWidth: MAX_SHEET_WIDTH, alignSelf: 'center', maxHeight: '92%' },
   sheet: {
     backgroundColor: colors.white,
     borderTopLeftRadius: SIZE(20),
     borderTopRightRadius: SIZE(20),
     maxHeight: '100%',
   },
+  overlayCentered: { justifyContent: 'center', padding: SIZE(24) },
+  sheetWrapCentered: { maxHeight: '88%' },
+  sheetCentered: { borderRadius: SIZE(20), overflow: 'hidden', paddingTop: SIZE(6) },
   handle: {
     alignSelf: 'center',
     width: SIZE(40),

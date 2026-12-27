@@ -28,6 +28,7 @@ import BillingSheet from '../../components/settings/BillingSheet';
 import { BuildingIcon } from '../../assets/icons';
 import { colors, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
+import { MAX_COLUMN_WIDTH } from '../../themes/layout';
 
 export type SettingsSection =
   | 'profile'
@@ -228,7 +229,14 @@ const SettingsSectionScreen: React.FC = () => {
 
 const st = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.pageBg },
-  content: { padding: SIZE(16), paddingBottom: SIZE(40), gap: SIZE(12) },
+  content: {
+    width: '100%',
+    maxWidth: MAX_COLUMN_WIDTH,
+    alignSelf: 'center',
+    padding: SIZE(16),
+    paddingBottom: SIZE(40),
+    gap: SIZE(12),
+  },
   flex: { flex: 1 },
   headerBtn: {
     fontSize: SIZE(15),

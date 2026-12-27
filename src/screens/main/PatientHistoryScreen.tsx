@@ -54,6 +54,7 @@ import {
   roleLabel,
 } from '../../utils/format';
 import type { Patient, PaymentInfo, TokenLink } from '../../services/types';
+import { MAX_COLUMN_WIDTH } from '../../themes/layout';
 
 type Props = NativeStackScreenProps<SharedStackParamList, 'PatientHistory'>;
 
@@ -1006,7 +1007,13 @@ const VisitRow: React.FC<{
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.pageBg },
-  content: { padding: SIZE(16), paddingBottom: SIZE(40) },
+  content: {
+    width: '100%',
+    maxWidth: MAX_COLUMN_WIDTH,
+    alignSelf: 'center',
+    padding: SIZE(16),
+    paddingBottom: SIZE(40),
+  },
   headerWrap: { gap: SIZE(10), marginBottom: SIZE(10) },
   hero: {
     backgroundColor: '#DDE7FD',

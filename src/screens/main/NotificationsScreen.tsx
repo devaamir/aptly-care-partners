@@ -18,6 +18,7 @@ import {
 import { colors, fonts, radius } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
 import { NotificationIcon } from '../../assets/icons';
+import { MAX_COLUMN_WIDTH } from '../../themes/layout';
 
 type Filter = 'all' | 'unread';
 
@@ -67,8 +68,7 @@ const NotificationsScreen: React.FC = () => {
     setRefreshing(false);
   };
 
-  const markAllRead = () =>
-    markAllInboxRead();
+  const markAllRead = () => markAllInboxRead();
 
   const markRead = (id: string) => markInboxRead(id);
 
@@ -128,7 +128,7 @@ const NotificationsScreen: React.FC = () => {
       <Text allowFontScaling={false} style={styles.emptySubtitle}>
         {filter === 'unread'
           ? "You've read all your notifications."
-          : "New bookings and updates for your clinic will show up here."}
+          : 'New bookings and updates for your clinic will show up here.'}
       </Text>
     </View>
   );
@@ -238,6 +238,9 @@ const styles = StyleSheet.create({
     color: colors.primary,
   },
   list: {
+    width: '100%',
+    maxWidth: MAX_COLUMN_WIDTH,
+    alignSelf: 'center',
     padding: SIZE(16),
     gap: SIZE(8),
   },

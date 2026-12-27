@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  FlatList,
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
@@ -27,6 +26,7 @@ const userProfileImg = require('../../assets/images/user-profile.png');
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBarFill } from '../../components/ui';
 import { AppHeader } from '../../components/AppHeader';
+import GridFlatList from '../../components/GridFlatList';
 
 const PatientsScreen: React.FC = () => {
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -166,7 +166,7 @@ const PatientsScreen: React.FC = () => {
           </Text>
         </View>
       ) : (
-        <FlatList
+        <GridFlatList
           data={patients}
           keyExtractor={item => item.id}
           renderItem={renderItem}

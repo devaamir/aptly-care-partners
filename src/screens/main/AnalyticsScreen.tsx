@@ -24,6 +24,7 @@ import { SIZE } from '../../themes/sizes';
 import { formatMoney, paymentMethodLabel, roleLabel } from '../../utils/format';
 import { BarChart, ShareBars } from '../../components/charts/Charts';
 import { Segmented, SelectField } from '../../components/forms';
+import { MAX_CONTENT_WIDTH } from '../../themes/layout';
 import {
   ActionButton,
   Chips,
@@ -661,7 +662,14 @@ const AnalyticsScreen: React.FC = () => {
 
 const st = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.pageBg },
-  content: { padding: SIZE(16), gap: SIZE(12), paddingBottom: SIZE(40) },
+  content: {
+    width: '100%',
+    maxWidth: MAX_CONTENT_WIDTH,
+    alignSelf: 'center',
+    padding: SIZE(16),
+    gap: SIZE(12),
+    paddingBottom: SIZE(40),
+  },
   row: { flexDirection: 'row', gap: SIZE(10) },
   presetScroll: { marginHorizontal: -SIZE(16), flexGrow: 0 },
   presetRow: { paddingHorizontal: SIZE(16) },

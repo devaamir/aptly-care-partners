@@ -19,6 +19,7 @@ import { SIZE } from '../../themes/sizes';
 import RightArrowIcon from '../../assets/icons/right-arrow-grey.svg';
 import WarningRedIcon from '../../assets/icons/warning-red.svg';
 import LocationIcon from '../../assets/icons/location-icon.svg';
+import { MAX_FORM_WIDTH } from '../../themes/layout';
 
 interface Props {
   onSelect: () => void;
@@ -323,6 +324,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.pageBg,
   },
   scroll: {
+    width: '100%',
+    maxWidth: MAX_FORM_WIDTH,
+    alignSelf: 'center',
     flexGrow: 1,
     paddingHorizontal: SIZE(22),
     paddingTop: SIZE(48),

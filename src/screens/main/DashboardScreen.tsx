@@ -41,6 +41,7 @@ import {
 } from '../../assets/icons';
 import { colors, typography, spacing, radius, fonts } from '../../styles/theme';
 import { SIZE } from '../../themes/sizes';
+import { useLayout, MAX_CONTENT_WIDTH } from '../../themes/layout';
 
 const doctorProfileImg = require('../../assets/images/doctor-profile.png');
 const logoImg = require('../../assets/images/logo.png');
@@ -136,6 +137,13 @@ const STATUS_PILL_STYLES: Record<
 const DashboardScreen: React.FC = () => {
   const navigation = useNavigation<DashboardNavProp>();
   const { activeContext, activeDoctor } = useAppContext();
+  // Tablets: side-by-side cards, a 4-across stat row, 2-column doctor list
+  const { isWide, isXWide, width: winW, height: winH } = useLayout();
+  // Doctors on Duty: a list on phones, cards (2 or 3 per row) on tablets
+  const doctorCols = isXWide ? 3 : isWide ? 2 : 1;
+  const doctorCardBasis = {
+    flexBasis: doctorCols === 3 ? '30%' : '45%',
+  } as const;
   const { isOn } = useFeatures();
   // Only link to tabs that are switched on.
   const goTo = (tab: 'Queue' | 'Doctors' | 'Appointments') => {
@@ -245,6 +253,98 @@ const DashboardScreen: React.FC = () => {
       activeContext?.medicalCenter.profilePicture
     : activeContext?.medicalCenter.profilePicture;
 
+  const metricCardSize = isWide
+    ? styles.metricCardQuarter
+    : styles.metricCardHalf;
+
+  // ─── Waiting now (same as web): the server sends only tokens still waiting, first 10 ───
+  // Shown at the bottom, under Doctors on Duty.
+  const waitingSection = data ? (
+    <View style={styles.cardSection}>
+      <View style={styles.sectionHeaderRow}>
+        <View style={styles.titleWithBadge}>
+          <Text allowFontScaling={false} style={styles.sectionTitle}>
+            Waiting now
+          </Text>
+          {data.todayAppointments.length > 0 && (
+            <View style={styles.countBadge}>
+              <Text allowFontScaling={false} style={styles.countBadgeText}>
+                {data.todayAppointments.length}
+              </Text>
+            </View>
+          )}
+        </View>
+        <TouchableOpacity onPress={() => goTo('Queue')}>
+          <Text allowFontScaling={false} style={styles.viewAllText}>
+            Open queue
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {data.todayAppointments.length === 0 ? (
+        <Text allowFontScaling={false} style={styles.waitingEmpty}>
+          No patients waiting right now.
+        </Text>
+      ) : (
+        // Tablets: each waiting patient is a card, laid out like Doctors on Duty
+        <View style={isWide && styles.doctorGrid}>
+          {data.todayAppointments.slice(0, 5).map((appt, idx) => (
+            <TouchableOpacity
+              key={appt.id}
+              style={
+                isWide
+                  ? [styles.apptCard, doctorCardBasis]
+                  : [
+                      styles.apptRow,
+                      idx === Math.min(data.todayAppointments.length, 5) - 1 &&
+                        styles.apptRowLast,
+                    ]
+              }
+              activeOpacity={0.7}
+              onPress={() => goTo('Queue')}
+            >
+              <Image source={patientImg} style={styles.apptAvatar} />
+              <View style={styles.apptDetailsCol}>
+                <Text
+                  allowFontScaling={false}
+                  style={styles.apptPatientName}
+                  numberOfLines={1}
+                >
+                  {appt.patient.name}
+                </Text>
+                <Text
+                  allowFontScaling={false}
+                  style={styles.apptDoctorName}
+                  numberOfLines={1}
+                >
+                  {drName(appt.doctor.name)}
+                </Text>
+              </View>
+              <RightArrowIcon
+                width={SIZE(12)}
+                height={SIZE(12)}
+                stroke={colors.textMuted}
+                color={colors.textMuted}
+              />
+            </TouchableOpacity>
+          ))}
+          {isWide &&
+            Array.from({
+              length:
+                (doctorCols -
+                  (Math.min(data.todayAppointments.length, 5) % doctorCols)) %
+                doctorCols,
+            }).map((_, i) => (
+              <View
+                key={`filler-${i}`}
+                style={[styles.doctorCardFiller, doctorCardBasis]}
+              />
+            ))}
+        </View>
+      )}
+    </View>
+  ) : null;
+
   const confirmedToday = data?.todayAppointmentCounts.confirmedCount ?? 0;
   const cancelledToday = data?.todayAppointmentCounts.cancelledCount ?? 0;
   const totalToday = confirmedToday + cancelledToday;
@@ -252,7 +352,8 @@ const DashboardScreen: React.FC = () => {
   return (
     <View style={styles.screenRoot}>
       {/* ─── Full-screen SVG gradient background ─── */}
-      <Svg style={StyleSheet.absoluteFill}>
+      {/* Sized from the window so it redraws when an iPad rotates */}
+      <Svg width={winW} height={winH} style={StyleSheet.absoluteFill}>
         <Defs>
           <SvgLinearGradient id="screenGrad" x1="0%" y1="0%" x2="0%" y2="100%">
             <Stop offset="0%" stopColor="#FFFFFF" stopOpacity="1" />
@@ -264,7 +365,7 @@ const DashboardScreen: React.FC = () => {
 
       <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
         {/* ─── Top Header ─── */}
-        <View style={styles.header}>
+        <View style={[styles.header, isWide && styles.wideFrame]}>
           {/* Logo */}
           <View style={styles.logoWrap}>
             <Image
@@ -315,7 +416,7 @@ const DashboardScreen: React.FC = () => {
 
         <ScrollView
           style={styles.scroll}
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, isWide && styles.contentWide]}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
@@ -333,158 +434,89 @@ const DashboardScreen: React.FC = () => {
             </View>
           ) : null}
 
-          {/* ─── Today's Operations Hero Card ─── */}
-          <View style={styles.heroCard}>
-            {/* SVG gradient background */}
-            <Svg style={StyleSheet.absoluteFill}>
-              <Defs>
-                <SvgLinearGradient
-                  id="heroGrad"
-                  x1="0%"
-                  y1="0%"
-                  x2="100%"
-                  y2="100%"
-                >
-                  <Stop offset="0%" stopColor="#C8DFF8" stopOpacity="1" />
-                  <Stop offset="50%" stopColor="#E4F0FC" stopOpacity="1" />
-                  <Stop offset="100%" stopColor="#D0E8FA" stopOpacity="1" />
-                </SvgLinearGradient>
-              </Defs>
-              <Rect
-                x="0"
-                y="0"
-                width="100%"
-                height="100%"
-                fill="url(#heroGrad)"
-                rx={SIZE(18)}
-              />
-            </Svg>
-
-            <View style={styles.heroTopRow}>
-              <View style={styles.heroLiveBadge}>
-                <View style={styles.pulsingDot} />
-                <Text allowFontScaling={false} style={styles.heroLiveText}>
-                  TODAY'S OPERATIONS
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => goTo('Queue')}
-                activeOpacity={0.7}
-                style={styles.heroActionBtn}
-              >
-                <Text allowFontScaling={false} style={styles.heroActionText}>
-                  Live Queue
-                </Text>
-                <RightArrowIcon
-                  width={SIZE(10)}
-                  height={SIZE(10)}
-                  stroke={colors.textPrimary}
-                  color={colors.textPrimary}
+          {/* ─── Today's Operations Hero Card (phones; tablets use a stat card, like the web) ─── */}
+          {!isWide && (
+            <View style={styles.heroCard}>
+              {/* SVG gradient background */}
+              <Svg style={StyleSheet.absoluteFill}>
+                <Defs>
+                  <SvgLinearGradient
+                    id="heroGrad"
+                    x1="0%"
+                    y1="0%"
+                    x2="100%"
+                    y2="100%"
+                  >
+                    <Stop offset="0%" stopColor="#C8DFF8" stopOpacity="1" />
+                    <Stop offset="50%" stopColor="#E4F0FC" stopOpacity="1" />
+                    <Stop offset="100%" stopColor="#D0E8FA" stopOpacity="1" />
+                  </SvgLinearGradient>
+                </Defs>
+                <Rect
+                  x="0"
+                  y="0"
+                  width="100%"
+                  height="100%"
+                  fill="url(#heroGrad)"
+                  rx={SIZE(18)}
                 />
-              </TouchableOpacity>
-            </View>
+              </Svg>
 
-            <View style={styles.heroStatsRow}>
-              <View style={styles.heroStatItem}>
-                <Text allowFontScaling={false} style={styles.heroStatValue}>
-                  {confirmedToday}
-                </Text>
-                <Text allowFontScaling={false} style={styles.heroStatLabel}>
-                  Confirmed
-                </Text>
-              </View>
-              <View style={styles.heroDivider} />
-              <View style={styles.heroStatItem}>
-                <Text allowFontScaling={false} style={styles.heroStatValue}>
-                  {totalToday}
-                </Text>
-                <Text allowFontScaling={false} style={styles.heroStatLabel}>
-                  Total Booked
-                </Text>
-              </View>
-              <View style={styles.heroDivider} />
-              <View style={styles.heroStatItem}>
-                <Text
-                  allowFontScaling={false}
-                  style={[styles.heroStatValue, styles.heroStatCancelled]}
-                >
-                  {cancelledToday}
-                </Text>
-                <Text allowFontScaling={false} style={styles.heroStatLabel}>
-                  Cancelled
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          {/* ─── Waiting now (same as web): the server sends only tokens still waiting, first 10 ─── */}
-          {data && (
-            <View style={styles.cardSection}>
-              <View style={styles.sectionHeaderRow}>
-                <View style={styles.titleWithBadge}>
-                  <Text allowFontScaling={false} style={styles.sectionTitle}>
-                    Waiting now
+              <View style={styles.heroTopRow}>
+                <View style={styles.heroLiveBadge}>
+                  <View style={styles.pulsingDot} />
+                  <Text allowFontScaling={false} style={styles.heroLiveText}>
+                    TODAY'S OPERATIONS
                   </Text>
-                  {data.todayAppointments.length > 0 && (
-                    <View style={styles.countBadge}>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.countBadgeText}
-                      >
-                        {data.todayAppointments.length}
-                      </Text>
-                    </View>
-                  )}
                 </View>
-                <TouchableOpacity onPress={() => goTo('Queue')}>
-                  <Text allowFontScaling={false} style={styles.viewAllText}>
-                    Open queue
+                <TouchableOpacity
+                  onPress={() => goTo('Queue')}
+                  activeOpacity={0.7}
+                  style={styles.heroActionBtn}
+                >
+                  <Text allowFontScaling={false} style={styles.heroActionText}>
+                    Live Queue
                   </Text>
+                  <RightArrowIcon
+                    width={SIZE(10)}
+                    height={SIZE(10)}
+                    stroke={colors.white}
+                    color={colors.white}
+                  />
                 </TouchableOpacity>
               </View>
 
-              {data.todayAppointments.length === 0 ? (
-                <Text allowFontScaling={false} style={styles.waitingEmpty}>
-                  No patients waiting right now.
-                </Text>
-              ) : (
-                data.todayAppointments.slice(0, 5).map((appt, idx) => (
-                  <TouchableOpacity
-                    key={appt.id}
-                    style={[
-                      styles.apptRow,
-                      idx === Math.min(data.todayAppointments.length, 5) - 1 &&
-                        styles.apptRowLast,
-                    ]}
-                    activeOpacity={0.7}
-                    onPress={() => goTo('Queue')}
+              <View style={styles.heroStatsRow}>
+                <View style={styles.heroStatItem}>
+                  <Text allowFontScaling={false} style={styles.heroStatValue}>
+                    {confirmedToday}
+                  </Text>
+                  <Text allowFontScaling={false} style={styles.heroStatLabel}>
+                    Confirmed
+                  </Text>
+                </View>
+                <View style={styles.heroDivider} />
+                <View style={styles.heroStatItem}>
+                  <Text allowFontScaling={false} style={styles.heroStatValue}>
+                    {totalToday}
+                  </Text>
+                  <Text allowFontScaling={false} style={styles.heroStatLabel}>
+                    Total Booked
+                  </Text>
+                </View>
+                <View style={styles.heroDivider} />
+                <View style={styles.heroStatItem}>
+                  <Text
+                    allowFontScaling={false}
+                    style={[styles.heroStatValue, styles.heroStatCancelled]}
                   >
-                    <Image source={patientImg} style={styles.apptAvatar} />
-                    <View style={styles.apptDetailsCol}>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.apptPatientName}
-                        numberOfLines={1}
-                      >
-                        {appt.patient.name}
-                      </Text>
-                      <Text
-                        allowFontScaling={false}
-                        style={styles.apptDoctorName}
-                        numberOfLines={1}
-                      >
-                        {drName(appt.doctor.name)}
-                      </Text>
-                    </View>
-                    <RightArrowIcon
-                      width={SIZE(12)}
-                      height={SIZE(12)}
-                      stroke={colors.textMuted}
-                      color={colors.textMuted}
-                    />
-                  </TouchableOpacity>
-                ))
-              )}
+                    {cancelledToday}
+                  </Text>
+                  <Text allowFontScaling={false} style={styles.heroStatLabel}>
+                    Cancelled
+                  </Text>
+                </View>
+              </View>
             </View>
           )}
 
@@ -501,8 +533,55 @@ const DashboardScreen: React.FC = () => {
               </View>
 
               <View style={styles.metricsGrid}>
+                {/* Today's Appointments (tablets, same as the web) */}
+                {isWide && (
+                  <TouchableOpacity
+                    style={[styles.metricCard, metricCardSize]}
+                    activeOpacity={0.7}
+                    onPress={() => goTo('Queue')}
+                  >
+                    <View style={styles.metricCardHeader}>
+                      <Text
+                        allowFontScaling={false}
+                        style={styles.metricCardLabel}
+                      >
+                        Today's Appointments
+                      </Text>
+                      <View
+                        style={[
+                          styles.metricIconWrap,
+                          { backgroundColor: '#E8F1FF' },
+                        ]}
+                      >
+                        <ClockBlueIcon
+                          width={SIZE(14)}
+                          height={SIZE(14)}
+                          stroke={colors.primary}
+                          color={colors.primary}
+                        />
+                      </View>
+                    </View>
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.metricCardValue}
+                    >
+                      {totalToday}
+                    </Text>
+                    <View style={styles.metricTrendRow}>
+                      <Text allowFontScaling={false} style={styles.metricNote}>
+                        {confirmedToday} confirmed,{' '}
+                        <Text
+                          style={cancelledToday > 0 && styles.metricNoteDanger}
+                        >
+                          {cancelledToday} cancelled
+                        </Text>
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                )}
+
                 {/* Monthly Visits */}
-                <View style={styles.metricCard}>
+                <View style={[styles.metricCard, metricCardSize]}>
                   <View style={styles.metricCardHeader}>
                     <Text
                       allowFontScaling={false}
@@ -567,7 +646,7 @@ const DashboardScreen: React.FC = () => {
                 </View>
 
                 {/* Total Patients */}
-                <View style={styles.metricCard}>
+                <View style={[styles.metricCard, metricCardSize]}>
                   <View style={styles.metricCardHeader}>
                     <Text
                       allowFontScaling={false}
@@ -633,41 +712,46 @@ const DashboardScreen: React.FC = () => {
                   </View>
                 </View>
 
-                {/* Doctors on Duty */}
-                <View style={styles.metricCard}>
-                  <View style={styles.metricCardHeader}>
+                {/* Doctors on Duty (phones; tablets list them further down) */}
+                {!isWide && (
+                  <View style={[styles.metricCard, metricCardSize]}>
+                    <View style={styles.metricCardHeader}>
+                      <Text
+                        allowFontScaling={false}
+                        style={styles.metricCardLabel}
+                      >
+                        Doctors on Duty
+                      </Text>
+                      <View
+                        style={[
+                          styles.metricIconWrap,
+                          { backgroundColor: '#F0EEFF' },
+                        ]}
+                      >
+                        <DoctorsIcon
+                          width={SIZE(14)}
+                          height={SIZE(14)}
+                          stroke="#7C3AED"
+                          color="#7C3AED"
+                        />
+                      </View>
+                    </View>
                     <Text
                       allowFontScaling={false}
-                      style={styles.metricCardLabel}
+                      style={styles.metricCardValue}
                     >
-                      Doctors on Duty
+                      {data.todayDoctors.length}
                     </Text>
-                    <View
-                      style={[
-                        styles.metricIconWrap,
-                        { backgroundColor: '#F0EEFF' },
-                      ]}
-                    >
-                      <DoctorsIcon
-                        width={SIZE(14)}
-                        height={SIZE(14)}
-                        stroke="#7C3AED"
-                        color="#7C3AED"
-                      />
+                    <View style={styles.metricTrendRow}>
+                      <Text allowFontScaling={false} style={styles.metricNote}>
+                        active today
+                      </Text>
                     </View>
                   </View>
-                  <Text allowFontScaling={false} style={styles.metricCardValue}>
-                    {data.todayDoctors.length}
-                  </Text>
-                  <View style={styles.metricTrendRow}>
-                    <Text allowFontScaling={false} style={styles.metricNote}>
-                      active today
-                    </Text>
-                  </View>
-                </View>
+                )}
 
                 {/* Estimated Revenue */}
-                <View style={styles.metricCard}>
+                <View style={[styles.metricCard, metricCardSize]}>
                   <View style={styles.metricCardHeader}>
                     <Text
                       allowFontScaling={false}
@@ -703,56 +787,70 @@ const DashboardScreen: React.FC = () => {
             </View>
           )}
 
-          {/* ─── Total revenue (payment roles) ─── */}
-          {revenue && (
-            <View style={styles.chartSection}>
-              <RevenueCard
-                revenue={revenue}
-                loading={revenueLoading}
-                onPickMonth={pickRevenueMonth}
-                onOpenAnalytics={
-                  analyticsOn
-                    ? () => navigation.navigate('Analytics')
-                    : undefined
-                }
-              />
-            </View>
-          )}
-
-          {/* ─── Appointment overview (12 months) ─── */}
-          {data && data.yearlyAppointments?.length > 0 && (
-            <View style={[styles.cardSection, styles.chartGap]}>
-              <View style={styles.sectionHeaderRow}>
-                <Text allowFontScaling={false} style={styles.sectionTitle}>
-                  Appointment overview
-                </Text>
-                <View style={styles.legendRow}>
-                  <View
-                    style={[styles.legendBox, { backgroundColor: '#3B82F6' }]}
-                  />
-                  <Text allowFontScaling={false} style={styles.sectionSubtext}>
-                    Active
-                  </Text>
-                  <View
-                    style={[styles.legendBox, { backgroundColor: '#C1DAFF' }]}
-                  />
-                  <Text allowFontScaling={false} style={styles.sectionSubtext}>
-                    Cancelled
-                  </Text>
-                </View>
+          <View style={isXWide && styles.wideRow}>
+            {/* ─── Total revenue (payment roles) ─── */}
+            {revenue && (
+              <View style={[styles.chartSection, isXWide && styles.wideCol]}>
+                <RevenueCard
+                  revenue={revenue}
+                  loading={revenueLoading}
+                  onPickMonth={pickRevenueMonth}
+                  onOpenAnalytics={
+                    analyticsOn
+                      ? () => navigation.navigate('Analytics')
+                      : undefined
+                  }
+                />
               </View>
-              <BarChart
-                groups={data.yearlyAppointments.map(a => [
-                  a.confirmedCount,
-                  a.cancelledCount,
-                ])}
-                labels={data.yearlyAppointments.map(a =>
-                  String(a.month).slice(0, 3),
-                )}
-                seriesColors={['#3B82F6', '#C1DAFF']}
-              />
-            </View>
-          )}
+            )}
+
+            {/* ─── Appointment overview (12 months) ─── */}
+            {data && data.yearlyAppointments?.length > 0 && (
+              <View
+                style={[
+                  styles.cardSection,
+                  styles.chartGap,
+                  isXWide && styles.wideCol,
+                ]}
+              >
+                <View style={styles.sectionHeaderRow}>
+                  <Text allowFontScaling={false} style={styles.sectionTitle}>
+                    Appointment overview
+                  </Text>
+                  <View style={styles.legendRow}>
+                    <View
+                      style={[styles.legendBox, { backgroundColor: '#3B82F6' }]}
+                    />
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.sectionSubtext}
+                    >
+                      Active
+                    </Text>
+                    <View
+                      style={[styles.legendBox, { backgroundColor: '#C1DAFF' }]}
+                    />
+                    <Text
+                      allowFontScaling={false}
+                      style={styles.sectionSubtext}
+                    >
+                      Cancelled
+                    </Text>
+                  </View>
+                </View>
+                <BarChart
+                  groups={data.yearlyAppointments.map(a => [
+                    a.confirmedCount,
+                    a.cancelledCount,
+                  ])}
+                  labels={data.yearlyAppointments.map(a =>
+                    String(a.month).slice(0, 3),
+                  )}
+                  seriesColors={['#3B82F6', '#C1DAFF']}
+                />
+              </View>
+            )}
+          </View>
 
           {/* ─── Doctors on Duty Today ─── */}
           {data && (
@@ -790,114 +888,135 @@ const DashboardScreen: React.FC = () => {
                   </Text>
                 </View>
               ) : (
-                [...data.todayDoctors]
-                  .map(doc => {
-                    const sch = pickSchedule(doc.schedules);
-                    const live =
-                      sch?.sessionStatus === 'live' || (sch?.isLive ?? false);
-                    // Done for the day: not live, and ended or past its end
-                    const finished =
-                      !!sch &&
-                      !live &&
-                      (sch.sessionStatus === 'ended' ||
-                        nowMin() > toMin(sch.stopTime));
-                    return { doc, sch, finished };
-                  })
-                  // Live / upcoming first, then finished, then on leave (web order)
-                  .sort(
-                    (a, b) =>
-                      Number(!!a.doc.isOnLeave) - Number(!!b.doc.isOnLeave) ||
-                      Number(a.finished) - Number(b.finished),
-                  )
-                  .map(({ doc, sch: schedule }, idx) => {
-                    const status = getDoctorStatus(doc.isOnLeave, schedule);
-                    const pill = status
-                      ? STATUS_PILL_STYLES[status.variant]
-                      : null;
-                    const specialtyName =
-                      doc.specialties[0]?.name || 'General Medicine';
+                <View style={isWide && styles.doctorGrid}>
+                  {[...data.todayDoctors]
+                    .map(doc => {
+                      const sch = pickSchedule(doc.schedules);
+                      const live =
+                        sch?.sessionStatus === 'live' || (sch?.isLive ?? false);
+                      // Done for the day: not live, and ended or past its end
+                      const finished =
+                        !!sch &&
+                        !live &&
+                        (sch.sessionStatus === 'ended' ||
+                          nowMin() > toMin(sch.stopTime));
+                      return { doc, sch, finished };
+                    })
+                    // Live / upcoming first, then finished, then on leave (web order)
+                    .sort(
+                      (a, b) =>
+                        Number(!!a.doc.isOnLeave) - Number(!!b.doc.isOnLeave) ||
+                        Number(a.finished) - Number(b.finished),
+                    )
+                    .map(({ doc, sch: schedule }, idx) => {
+                      const status = getDoctorStatus(doc.isOnLeave, schedule);
+                      const pill = status
+                        ? STATUS_PILL_STYLES[status.variant]
+                        : null;
+                      const specialtyName =
+                        doc.specialties[0]?.name || 'General Medicine';
 
-                    return (
-                      <View
-                        key={doc.id}
-                        style={[
-                          styles.doctorRow,
-                          idx === data.todayDoctors.length - 1 &&
-                            styles.doctorRowLast,
-                        ]}
-                      >
-                        {/* Avatar */}
-                        <Image
-                          source={
-                            doc.profilePicture
-                              ? { uri: doc.profilePicture }
-                              : doctorProfileImg
+                      return (
+                        <View
+                          key={doc.id}
+                          style={
+                            isWide
+                              ? [styles.doctorCard, doctorCardBasis]
+                              : [
+                                  styles.doctorRow,
+                                  idx === data.todayDoctors.length - 1 &&
+                                    styles.doctorRowLast,
+                                ]
                           }
-                          style={styles.doctorAvatarImg}
-                        />
+                        >
+                          {/* Avatar */}
+                          <Image
+                            source={
+                              doc.profilePicture
+                                ? { uri: doc.profilePicture }
+                                : doctorProfileImg
+                            }
+                            style={styles.doctorAvatarImg}
+                          />
 
-                        {/* Info */}
-                        <View style={styles.doctorInfoCol}>
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.doctorNameText}
-                            numberOfLines={1}
-                          >
-                            {doc.name.startsWith('Dr.')
-                              ? doc.name
-                              : `Dr. ${doc.name}`}
-                          </Text>
-                          <Text
-                            allowFontScaling={false}
-                            style={styles.doctorSpecialtyText}
-                            numberOfLines={1}
-                          >
-                            {specialtyName}
-                          </Text>
-                          {schedule && (
-                            <View style={styles.doctorTimeRow}>
-                              <ClockBlueIcon
-                                width={SIZE(11)}
-                                height={SIZE(11)}
-                                stroke={colors.textMuted}
-                                color={colors.textMuted}
-                              />
+                          {/* Info */}
+                          <View style={styles.doctorInfoCol}>
+                            <Text
+                              allowFontScaling={false}
+                              style={styles.doctorNameText}
+                              numberOfLines={1}
+                            >
+                              {doc.name.startsWith('Dr.')
+                                ? doc.name
+                                : `Dr. ${doc.name}`}
+                            </Text>
+                            <Text
+                              allowFontScaling={false}
+                              style={styles.doctorSpecialtyText}
+                              numberOfLines={1}
+                            >
+                              {specialtyName}
+                            </Text>
+                            {schedule && (
+                              <View style={styles.doctorTimeRow}>
+                                <ClockBlueIcon
+                                  width={SIZE(11)}
+                                  height={SIZE(11)}
+                                  stroke={colors.textMuted}
+                                  color={colors.textMuted}
+                                />
+                                <Text
+                                  allowFontScaling={false}
+                                  style={styles.doctorTimeText}
+                                >
+                                  {to12h(schedule.startTime)} –{' '}
+                                  {to12h(schedule.stopTime)}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+
+                          {/* Status pill (web: "• Live", "• Not started", "• Session ended") */}
+                          {status && pill && (
+                            <View
+                              style={[
+                                styles.statusPill,
+                                { backgroundColor: pill.bg },
+                              ]}
+                            >
                               <Text
                                 allowFontScaling={false}
-                                style={styles.doctorTimeText}
+                                style={[
+                                  styles.statusPillText,
+                                  { color: pill.text },
+                                ]}
                               >
-                                {to12h(schedule.startTime)} –{' '}
-                                {to12h(schedule.stopTime)}
+                                • {status.label}
                               </Text>
                             </View>
                           )}
                         </View>
-
-                        {/* Status pill (web: "• Live", "• Not started", "• Session ended") */}
-                        {status && pill && (
-                          <View
-                            style={[
-                              styles.statusPill,
-                              { backgroundColor: pill.bg },
-                            ]}
-                          >
-                            <Text
-                              allowFontScaling={false}
-                              style={[
-                                styles.statusPillText,
-                                { color: pill.text },
-                              ]}
-                            >
-                              • {status.label}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                    );
-                  })
+                      );
+                    })}
+                  {/* Blank cells keep the last row's cards the same width */}
+                  {isWide &&
+                    Array.from({
+                      length:
+                        (doctorCols - (data.todayDoctors.length % doctorCols)) %
+                        doctorCols,
+                    }).map((_, i) => (
+                      <View
+                        key={`filler-${i}`}
+                        style={[styles.doctorCardFiller, doctorCardBasis]}
+                      />
+                    ))}
+                </View>
               )}
             </View>
           )}
+
+          {/* Waiting now at the bottom, under Doctors on Duty */}
+          {waitingSection}
         </ScrollView>
       </SafeAreaView>
     </View>
@@ -906,6 +1025,34 @@ const DashboardScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   chartSection: { marginBottom: SIZE(16) },
+  // ── Tablet layout ──
+  wideFrame: {
+    width: '100%',
+    maxWidth: MAX_CONTENT_WIDTH,
+    alignSelf: 'center',
+  },
+  contentWide: {
+    width: '100%',
+    maxWidth: MAX_CONTENT_WIDTH,
+    alignSelf: 'center',
+  },
+  wideRow: { flexDirection: 'row', gap: SIZE(16) },
+  wideCol: { flex: 1 },
+  metricCardHalf: { width: '48.2%' },
+  metricNoteDanger: { color: colors.danger },
+  metricCardQuarter: { flex: 1 },
+  doctorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SIZE(12) },
+  doctorCard: {
+    flexGrow: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: SIZE(14),
+    borderRadius: SIZE(14),
+    borderWidth: 1,
+    borderColor: '#EAECF0',
+    backgroundColor: '#FCFCFD',
+  },
+  doctorCardFiller: { flexGrow: 1 },
   chartGap: { gap: SIZE(10) },
   legendRow: { flexDirection: 'row', alignItems: 'center', gap: SIZE(4) },
   legendBox: {
@@ -1089,7 +1236,6 @@ const styles = StyleSheet.create({
     gap: SIZE(10),
   },
   metricCard: {
-    width: '48.2%',
     backgroundColor: colors.white,
     borderRadius: SIZE(14),
     padding: SIZE(14),
@@ -1248,6 +1394,15 @@ const styles = StyleSheet.create({
   },
 
   /* ─── Appointment Row ─── */
+  apptCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: SIZE(12),
+    borderRadius: SIZE(14),
+    borderWidth: 1,
+    borderColor: '#EAECF0',
+    backgroundColor: '#FCFCFD',
+  },
   apptRow: {
     flexDirection: 'row',
     alignItems: 'center',
